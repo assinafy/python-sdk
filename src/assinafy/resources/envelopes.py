@@ -22,8 +22,11 @@ def _ids(value: Any, name: str) -> list[str]:
 
 
 def _editable(payload: Any, allowed: set[str]) -> dict[str, Any]:
-    if not isinstance(payload, dict) or payload.keys() - allowed:
-        raise ValidationError("Invalid envelope fields")
+    if not isinstance(payload, dict):
+        raise ValidationError("Envelope payload must be a mapping")
+    unknown = payload.keys() - allowed
+    if unknown:
+        raise ValidationError(f"Unknown envelope fields: {', '.join(sorted(unknown))}")
     if "name" in payload:
         name = payload["name"]
         if not isinstance(name, str) or not name.strip() or len(name) > 255 or "<" in name:
@@ -49,9 +52,16 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
     if not isinstance(payload.get("id"), str) or not payload["id"].strip():
         raise ValidationError("Envelope document id is required")
     ids = _ids(payload.get("signer_ids"), "signer_ids")
+    receivers = payload.get("copy_receiver_ids")
+    if receivers is not None and (
+        not isinstance(receivers, list)
+        or any(not isinstance(item, str) or not item.strip() for item in receivers)
+    ):
+        raise ValidationError("copy_receiver_ids must be a list of signer IDs")
     if signers is not None and any(signer_id not in signers for signer_id in ids):
         raise ValidationError("Every document signer must belong to the envelope")
-    assignment = build_assignment_payload(
+    # Each document follows the assignment rules for its signers and fields.
+    build_assignment_payload(
         {
             **{
                 key: value
@@ -65,10 +75,6 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
             "copy_receivers": payload.get("copy_receiver_ids"),
         }
     )
-    if assignment.get("method") == "collect" and any(
-        not entry["fields"] for entry in assignment["entries"]
-    ):
-        raise ValidationError("Every collect page must have at least one field")
     return clean_params(dict(payload))
 
 
@@ -90,11 +96,14 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             "notification_methods",
             "embedded",
         }:
-            raise ValidationError("Invalid envelope signer fields; steps are not supported")
+            raise ValidationError(
+                "Envelope signers accept only id, verification_method, "
+                "notification_methods and embedded (no step or sign_as)"
+            )
         normalized = build_assignment_payload({"signers": [signer]})["signers"][0]
         signer_id = normalized["id"]
-        if not signer_id.strip() or signer_id in by_id:
-            raise ValidationError("Envelope signer IDs must be nonempty and unique")
+        if signer_id in by_id:
+            raise ValidationError("Envelope signer IDs must be unique")
         by_id[signer_id] = normalized
     body["signers"] = list(by_id.values())
     body["documents"] = []
@@ -152,11 +161,23 @@ class EnvelopeResource(BaseResource):
     def list(
         self, params: dict[str, Any] | None = None, account_id: str | None = None
     ) -> dict[str, Any]:
-        """GET /accounts/{accountId}/envelopes; no body.
+        """``GET /accounts/{accountId}/envelopes`` — list envelopes, newest first.
 
-        Query: page, per_page (default 20, server caps at 50), search (name),
-        status (open/closed). Returns {data: [envelope objects], meta: pagination}.
-        Open means at least one document remains open; newest envelopes first.
+        Query: ``page``, ``per_page`` (sent as ``per-page``; default 20, the
+        server caps at 50), ``search`` (name) and ``status`` (``open`` when at
+        least one document remains open, or ``closed``). Request body: none.
+
+        Example response (``data`` envelope unwrapped)::
+
+            {"data": [{"id": "envelope-id", "name": "Agreement", "message": null,
+                       "created_at": "2026-11-11T12:00:00Z",
+                       "documents": [{"id": "document-id", "position": 1,
+                                      "name": "agreement.pdf",
+                                      "status": "pending_signature",
+                                      "artifacts": {"thumbnail": "https://..."},
+                                      "signers": []}],
+                       "counts": {"pending_signature": 1}, "signing_urls": []}],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
         """
         query = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
         if query.get("status") is not None and query["status"] not in ("open", "closed"):
@@ -164,15 +185,18 @@ class EnvelopeResource(BaseResource):
         if "search" in query and not isinstance(query["search"], str):
             raise ValidationError("search must be text")
         path = self._collection_path(account_id)
-        return self._call_list("envelopes.list", lambda: self._http.get(path, params=query))
+        return self._call_list(
+            "Failed to list envelopes", lambda: self._http.get(path, params=query)
+        )
 
     def get(self, envelope_id: str, account_id: str | None = None) -> dict[str, Any]:
-        """GET /accounts/{accountId}/envelopes/{envelopeId}; no body.
+        """``GET /accounts/{accountId}/envelopes/{envelopeId}`` — read one envelope.
 
-        Returns the envelope object documented on this class; 404 if absent.
+        Request body: none. Returns the envelope object documented on this
+        class; 404 if absent.
         """
         path = self._path(envelope_id, account_id)
-        return self._call_dict("envelopes.get", lambda: self._http.get(path))
+        return self._call_dict("Failed to fetch envelope", lambda: self._http.get(path))
 
     def create(
         self,
@@ -181,15 +205,31 @@ class EnvelopeResource(BaseResource):
         *,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """POST /accounts/{accountId}/envelopes; returns the envelope object.
+        """``POST /accounts/{accountId}/envelopes`` — send documents together.
 
-        JSON: {name: str (1–255, no '<'), message?: str|null,
-        max_total_credits?: nonnegative number or numeric text,
-        signers: [{id, verification_method?, notification_methods?, embedded?}],
-        documents: [{id, signer_ids: [id], method?: virtual|collect, entries?:
-        [{page_id, fields: [{signer_id, field_id, display_settings: {left, top,
-        width, height, fontSize, fontFamily?, backgroundColor?}}]}],
-        expires_at?: ISO date/datetime|Unix seconds|null, copy_receiver_ids?: [id]}]}.
+        ``name`` takes 1–255 characters without ``<``; ``message`` is text or
+        null; ``max_total_credits`` is a nonnegative number or numeric text.
+        Signers take ``id`` plus optional ``verification_method``,
+        ``notification_methods`` and ``embedded``. Each document takes ``id``,
+        ``signer_ids`` and optional ``method`` (``virtual``/``collect``),
+        ``entries`` (collect pages and fields, as on an assignment),
+        ``expires_at`` (ISO date/datetime, Unix seconds or null) and
+        ``copy_receiver_ids``. Example request body (JSON)::
+
+            {"name": "Agreement", "message": "Please sign both documents.",
+             "max_total_credits": 2,
+             "signers": [{"id": "signer-id", "verification_method": "Email",
+                          "notification_methods": ["Email"]}],
+             "documents": [
+                 {"id": "document-id", "signer_ids": ["signer-id"]},
+                 {"id": "annex-id", "signer_ids": ["signer-id"], "method": "collect",
+                  "entries": [{"page_id": "page-id", "fields": [
+                      {"signer_id": "signer-id", "field_id": "field-id",
+                       "display_settings": {"left": 100, "top": 200, "width": 180,
+                                            "height": 40, "fontSize": 14}}]}],
+                  "expires_at": "2026-12-31", "copy_receiver_ids": []}]}
+
+        Returns the envelope object documented on this class.
 
         Up to 20 unique signers and documents; every signer must appear on a
         document. No signing steps. Certificate signers require virtual and are
@@ -208,87 +248,114 @@ class EnvelopeResource(BaseResource):
         body = build_envelope_payload(payload)
         headers = idempotency_headers(idempotency_key)
         return self._call_dict(
-            "envelopes.create", lambda: self._http.post(path, json=body, headers=headers)
+            "Failed to create envelope", lambda: self._http.post(path, json=body, headers=headers)
         )
 
     def estimate_cost(
         self, payload: dict[str, Any], account_id: str | None = None
     ) -> dict[str, Any]:
-        """POST /accounts/{accountId}/envelopes/estimate-cost.
+        """``POST /accounts/{accountId}/envelopes/estimate-cost`` — price a creation.
 
-        JSON: the complete create() body; max_total_credits is ignored. No
-        documents, invitations or charges are created. Returns {documents,
-        credits, needs_extra_document, extra_document_cost, total_credits,
-        breakdown: [{code, name, quantity, unit_cost, cost}], document_balance,
-        credit_balance, has_sufficient_resources, blocking_reason, message}.
-        Balances/reason/message can be null; reason is PendingPayment,
-        InsufficientDocuments or InsufficientCredits. Contact/page existence
-        and race-dependent state must still pass at creation.
+        Request body: the complete :meth:`create` body; ``max_total_credits`` is
+        dropped. No documents, invitations or charges are created. Balances,
+        ``blocking_reason`` (``PendingPayment``, ``InsufficientDocuments`` or
+        ``InsufficientCredits``) and ``message`` can be null. Contact/page
+        existence and race-dependent state must still pass at creation.
+
+        Example response (``data`` envelope unwrapped)::
+
+            {"documents": 1, "credits": 0.9, "needs_extra_document": false,
+             "extra_document_cost": 1, "total_credits": 0.9,
+             "breakdown": [{"code": "NotificationWhatsapp",
+                            "name": "Whatsapp Notification", "quantity": 1,
+                            "unit_cost": 0.9, "cost": 0.9}],
+             "document_balance": 10, "credit_balance": 25,
+             "has_sufficient_resources": true, "blocking_reason": null,
+             "message": null}
         """
         path = f"{self._collection_path(account_id)}/estimate-cost"
         if isinstance(payload, dict):
             payload = {k: v for k, v in payload.items() if k != "max_total_credits"}
         body = build_envelope_payload(payload)
-        return self._call_dict("envelopes.estimate_cost", lambda: self._http.post(path, json=body))
+        return self._call_dict(
+            "Failed to estimate envelope cost", lambda: self._http.post(path, json=body)
+        )
 
     def update(
         self, envelope_id: str, payload: dict[str, Any], account_id: str | None = None
     ) -> dict[str, Any]:
-        """PATCH /accounts/{accountId}/envelopes/{envelopeId}.
+        """``PATCH /accounts/{accountId}/envelopes/{envelopeId}`` — rename or reorder.
 
-        JSON: {name?: str (1–255, no '<'), message?: str|null,
-        document_ids?: [every current document ID once in its new order]}.
-        Omitted values stay unchanged; message=null clears it. Returns the
-        envelope object. Sends no notices; later notices use the new values.
-        Works on closed envelopes too. Invalid changes are rejected atomically.
+        ``document_ids`` names every current document once, in its new order.
+        Omitted values stay unchanged; ``message=None`` clears it. Sends no
+        notices; later notices use the new values. Works on closed envelopes
+        too. Invalid changes are rejected atomically. Example request body::
+
+            {"name": "Agreement (signed copy)", "message": null,
+             "document_ids": ["annex-id", "document-id"]}
+
+        Returns the envelope object documented on this class.
         """
         path = self._path(envelope_id, account_id)
         body = _editable(payload, {"name", "message", "document_ids"})
         if "document_ids" in body:
             _ids(body["document_ids"], "document_ids")
-        return self._call_dict("envelopes.update", lambda: self._http.patch(path, json=body))
+        return self._call_dict(
+            "Failed to update envelope", lambda: self._http.patch(path, json=body)
+        )
 
     def delete(self, envelope_id: str, account_id: str | None = None) -> None:
-        """DELETE /accounts/{accountId}/envelopes/{envelopeId}; no body; returns None.
+        """``DELETE /accounts/{accountId}/envelopes/{envelopeId}`` — delete; returns None.
+
+        Request body: none; the API answers ``data: []``.
 
         Every document must be closed (409 EnvelopeOpen otherwise). Documents
         and certificates remain; the envelope and its idempotency lookup disappear.
         """
         path = self._path(envelope_id, account_id)
-        self._call_void("envelopes.delete", lambda: self._http.delete(path))
+        self._call_void("Failed to delete envelope", lambda: self._http.delete(path))
 
     def cancel(self, envelope_id: str, account_id: str | None = None) -> builtins.list[Any]:
-        """PUT /accounts/{accountId}/envelopes/{envelopeId}/cancel; no body.
+        """``PUT /accounts/{accountId}/envelopes/{envelopeId}/cancel`` — cancel open documents.
 
-        Returns [{id, status, cancelled: bool}] in document order. Cancels open
-        documents and notifies owners/signers/copy receivers. Closed, fully signed
-        and certificating documents stay unchanged. Repeating cancels nothing new.
+        Request body: none. Cancels open documents and notifies owners, signers
+        and copy receivers. Closed, fully signed and certificating documents stay
+        unchanged; repeating cancels nothing new. Example response (``data``
+        envelope unwrapped), in document order::
+
+            [{"id": "document-id", "status": "rejected_by_user", "cancelled": true},
+             {"id": "annex-id", "status": "certificated", "cancelled": false}]
         """
         path = f"{self._path(envelope_id, account_id)}/cancel"
-        return self._call_plain_list("envelopes.cancel", lambda: self._http.put(path))
+        return self._call_plain_list("Failed to cancel envelope", lambda: self._http.put(path))
 
     def resend_notification(
         self, envelope_id: str, signer_id: str, account_id: str | None = None
     ) -> dict[str, Any]:
-        """PUT /accounts/{accountId}/envelopes/{envelopeId}/signers/{signerId}/resend.
+        """``PUT /accounts/{accountId}/envelopes/{envelopeId}/signers/{signerId}/resend``.
 
-        No body. Returns {is_sent: bool, envelope_id, signer_id}. Sends one reminder
-        for the envelope, charging paid channels once per sent message. 400 if the
-        signer has nothing left to sign/insufficient credits, 409 EnvelopeClosed
-        if all documents closed, 404 if signer/envelope absent.
-        Staging enforces two minutes between reminders and ten in 24 hours per
-        signer, shared with reminders through any document of the envelope.
+        Request body: none. Sends one reminder for the envelope, charging paid
+        channels once per sent message. ``400`` when the signer has nothing left
+        to sign, the deadline passed, credits are insufficient, or the signer
+        was reminded less than two minutes ago or ten times in 24 hours (shared
+        with reminders through any document of the envelope); ``409``
+        ``EnvelopeClosed`` once every document closed; ``404`` when the signer
+        or envelope is absent. Example response (``data`` envelope unwrapped)::
+
+            {"is_sent": true, "envelope_id": "envelope-id", "signer_id": "signer-id"}
         """
         signer_id = self._path_id(signer_id, "signer_id")
         path = f"{self._path(envelope_id, account_id)}/signers/{signer_id}/resend"
-        return self._call_dict("envelopes.resend_notification", lambda: self._http.put(path))
+        return self._call_dict(
+            "Failed to resend envelope notification", lambda: self._http.put(path)
+        )
 
     def estimate_resend_cost(
         self, envelope_id: str, signer_id: str, account_id: str | None = None
     ) -> dict[str, Any]:
-        """POST /accounts/{accountId}/envelopes/{envelopeId}/signers/{id}/estimate-resend-cost.
+        """``POST /accounts/{accountId}/envelopes/{envelopeId}/signers/{id}/estimate-resend-cost``.
 
-        No body; sends and charges nothing. Returns::
+        Request body: none; sends and charges nothing. Returns::
 
             {"total": 0, "breakdown": [{"code": "NotificationEmailResend",
              "name": "Email Notification Resend", "cost": 0}],
@@ -296,41 +363,53 @@ class EnvelopeResource(BaseResource):
 
         One reminder covers all envelope documents. This estimate does not check
         whether the signer can be reminded now; resend applies state/rate limits.
-        OAuth requires documents:write. Available on staging before production.
+        OAuth requires documents:write.
         """
         signer_id = self._path_id(signer_id, "signer_id")
         path = f"{self._path(envelope_id, account_id)}/signers/{signer_id}/estimate-resend-cost"
-        return self._call_dict("envelopes.estimate_resend_cost", lambda: self._http.post(path))
+        return self._call_dict(
+            "Failed to estimate envelope resend cost", lambda: self._http.post(path)
+        )
 
     def add_document(
         self, envelope_id: str, payload: dict[str, Any], account_id: str | None = None
     ) -> dict[str, Any]:
-        """POST /accounts/{accountId}/envelopes/{envelopeId}/documents.
+        """``POST /accounts/{accountId}/envelopes/{envelopeId}/documents`` — add one.
 
-        JSON: one documents[] entry from create(), optionally max_total_credits
-        for this document alone. Returns the updated envelope. Only existing
-        envelope signers can be named. Sends them a new envelope invitation;
-        charges only digital-certificate signatures. The server checks the
-        envelope-wide limits and existing signers' certificate constraints.
-        409 EnvelopeClosed or CreditCeilingExceeded leaves it unchanged.
+        Request body: one ``documents[]`` entry from :meth:`create`, optionally
+        with ``max_total_credits`` for this document alone::
+
+            {"id": "document-id", "signer_ids": ["signer-id"], "method": "virtual",
+             "expires_at": "2026-12-31", "copy_receiver_ids": [],
+             "max_total_credits": 0}
+
+        Only existing envelope signers can be named; they receive a new
+        envelope invitation. Charges only digital-certificate signatures. The
+        server checks the envelope-wide limits and existing signers' certificate
+        constraints. ``409`` ``EnvelopeClosed`` or ``CreditCeilingExceeded``
+        leaves it unchanged. Returns the envelope object documented on this class.
         """
         path = f"{self._path(envelope_id, account_id)}/documents"
         body = _document(payload)
-        return self._call_dict("envelopes.add_document", lambda: self._http.post(path, json=body))
+        return self._call_dict(
+            "Failed to add envelope document", lambda: self._http.post(path, json=body)
+        )
 
     def remove_document(
         self, envelope_id: str, document_id: str, account_id: str | None = None
     ) -> dict[str, Any]:
-        """DELETE /accounts/{accountId}/envelopes/{envelopeId}/documents/{documentId}.
+        """``DELETE /accounts/{accountId}/envelopes/{envelopeId}/documents/{documentId}``.
 
-        No body. Cancels and removes an open document, notifying its recipients;
+        Request body: none. Cancels and removes an open document, notifying its recipients;
         returns the envelope object. Its original invitation still reaches the
         other documents. 409 DocumentClosed if it can no longer be cancelled;
         404 if absent/already removed. Other documents continue unchanged.
         """
         document_id = self._path_id(document_id, "document_id")
         path = f"{self._path(envelope_id, account_id)}/documents/{document_id}"
-        return self._call_dict("envelopes.remove_document", lambda: self._http.delete(path))
+        return self._call_dict(
+            "Failed to remove envelope document", lambda: self._http.delete(path)
+        )
 
     def activities(
         self,
@@ -338,17 +417,28 @@ class EnvelopeResource(BaseResource):
         params: dict[str, Any] | None = None,
         account_id: str | None = None,
     ) -> dict[str, Any]:
-        """GET /accounts/{accountId}/envelopes/{envelopeId}/activities; no body.
+        """``GET /accounts/{accountId}/envelopes/{envelopeId}/activities`` — history.
 
-        Query: page, per_page (20 default, at most 50), sort (-id default or id).
-        Returns {data: [document activity plus document_id/document_name], meta}.
-        Includes removed documents, excluding deleted ones. Activities carry id,
-        event, message, payload (object/array/null), origin ({ip, user-agent} or
-        null), created_at and document identifiers.
+        Query: ``page``, ``per_page`` (sent as ``per-page``; 20 default, at most
+        50) and ``sort`` (``-id`` default, or ``id``). Request body: none.
+        Includes removed documents, excluding deleted ones. ``payload`` is an
+        object, array or null; ``origin`` is ``{ip, user-agent}`` or null.
+
+        Example response (``data`` envelope unwrapped)::
+
+            {"data": [{"id": 8257, "event": "signer_signed_document",
+                       "message": "Documento assinado.", "payload": {},
+                       "origin": {"ip": "192.0.2.1", "user-agent": "Mozilla/5.0"},
+                       "created_at": "2026-11-11T12:30:00Z",
+                       "document_id": "document-id",
+                       "document_name": "agreement.pdf"}],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
         """
         path = f"{self._path(envelope_id, account_id)}/activities"
         query = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
-        return self._call_list("envelopes.activities", lambda: self._http.get(path, params=query))
+        return self._call_list(
+            "Failed to list envelope activities", lambda: self._http.get(path, params=query)
+        )
 
     def download(
         self,
@@ -356,9 +446,9 @@ class EnvelopeResource(BaseResource):
         artifact_name: DocumentArtifactName = "certificated",
         account_id: str | None = None,
     ) -> bytes:
-        """GET /accounts/{accountId}/envelopes/{envelopeId}/download/{artifactName}.
+        """``GET /accounts/{accountId}/envelopes/{envelopeId}/download/{artifactName}``.
 
-        No body. Returns ZIP bytes for original, certificated, certificate-page,
+        Request body: none. Returns ZIP bytes for original, certificated, certificate-page,
         pades or bundle. Only documents with the requested artifact are included,
         in envelope order, named '1 - document.pdf' (bundle: a folder per document).
         404 when no document has the artifact; pades includes certificate signatures.
@@ -366,4 +456,4 @@ class EnvelopeResource(BaseResource):
         if not isinstance(artifact_name, str) or artifact_name not in DOCUMENT_ARTIFACT_NAMES:
             raise ValidationError("Invalid envelope artifact_name")
         path = f"{self._path(envelope_id, account_id)}/download/{artifact_name}"
-        return self._call_binary("envelopes.download", lambda: self._http.get(path))
+        return self._call_binary("Failed to download envelope", lambda: self._http.get(path))

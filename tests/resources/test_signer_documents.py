@@ -174,3 +174,19 @@ class TestSignerDocumentResource:
         assert http.last_url.endswith("/download/pades")
         with pytest.raises(ValidationError, match="Unknown document artifact"):
             resource.download("signer-1", "doc-1", artifact_name="unknown")  # type: ignore[arg-type]
+
+
+def test_list_sends_envelope_filter_and_rejects_invalid_one() -> None:
+    http = MockHttp()
+    resource = SignerDocumentResource(http)
+    resource.list("signer-1", "code", {"envelope_id": "env-1", "per_page": 5})
+    assert http.last_kwargs["params"] == {
+        "signer-access-code": "code",
+        "envelope_id": "env-1",
+        "per-page": 5,
+    }
+    http.last_url = ""
+    for bad in (" ", "../x"):
+        with pytest.raises(ValidationError):
+            resource.list_as_workspace("signer-1", {"envelope_id": bad})
+    assert http.last_url == ""

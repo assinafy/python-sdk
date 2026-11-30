@@ -564,11 +564,6 @@ def main() -> int:
         optional_404_step(
             "webhooks.list_endpoints()", lambda: client.webhooks.list_endpoints(), failures
         )
-        optional_404_step(
-            "authentication.list_mfa_methods()",
-            lambda: client.authentication.list_mfa_methods(),
-            failures,
-        )
 
         if webhook_opt_in:
             webhook_restore = _restorable_webhook(original_webhook)
@@ -578,14 +573,14 @@ def main() -> int:
             token_client = AssinafyClient(token=access_token, base_url=base_url)
             try:
                 step(
-                    "authentication.get_api_key()",
-                    lambda: token_client.authentication.get_api_key(),
+                    "users.me() with access token",
+                    lambda: token_client.users.me(),
                     failures,
                 )
             finally:
                 token_client.close()
         else:
-            print("\n=== authentication.get_api_key() ===\n  SKIP [access token not configured]")
+            print("\n=== users.me() with access token ===\n  SKIP [access token not configured]")
 
         if read_only:
             step("client.close()", client.close, failures)

@@ -51,7 +51,6 @@ class FakeClient:
         for name in (
             "accounts",
             "assignments",
-            "authentication",
             "contracts",
             "documents",
             "envelopes",

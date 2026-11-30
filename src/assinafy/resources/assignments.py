@@ -5,7 +5,7 @@ import math
 from typing import Any
 
 from ..errors import ValidationError
-from ..types import SIGNER_CAPACITIES, SignerReference
+from ..types import ASSIGNMENT_METHODS, SIGNER_CAPACITIES, SignerReference
 from ..utils import (
     QUERY_PARAM_ALIASES,
     clean_params,
@@ -17,7 +17,6 @@ from ..utils import (
 )
 from .base import BaseResource
 
-_ASSIGNMENT_METHODS = frozenset({"virtual", "collect"})
 _SIGNER_REFERENCE_FIELDS = frozenset(
     {
         "id",
@@ -50,7 +49,6 @@ _ESTIMATE_SIGNER_FIELDS = frozenset(
 def build_assignment_payload(
     payload: dict[str, Any],
     allow_signers_without_id: bool = False,
-    allow_empty: bool = False,
 ) -> dict[str, Any]:
     """Normalize assignment payloads into the documented request body.
 
@@ -62,7 +60,8 @@ def build_assignment_payload(
     exactly.
 
     ``allow_signers_without_id`` is for ``estimate-cost`` callers that supply
-    signer descriptors without IDs.
+    signer descriptors without IDs. At least one signer is always required, and
+    ``collect`` always needs ``entries``.
     """
     if not isinstance(payload, dict):
         raise ValidationError("Assignment payload must be a mapping")
@@ -72,7 +71,7 @@ def build_assignment_payload(
     if "signers" in payload and "signer_ids" in payload:
         raise ValidationError("Use signers or signer_ids, not both")
     method = payload.get("method", "virtual")
-    if not isinstance(method, str) or method not in _ASSIGNMENT_METHODS:
+    if not isinstance(method, str) or method not in ASSIGNMENT_METHODS:
         raise ValidationError('method must be "virtual" or "collect"')
     raw_signers = payload.get("signers") or payload.get("signer_ids") or []
     if not isinstance(raw_signers, (list, tuple)):
@@ -93,16 +92,16 @@ def build_assignment_payload(
     copy_receivers = payload.get("copy_receivers")
     if copy_receivers is not None and (
         not isinstance(copy_receivers, list)
-        or any(not isinstance(receiver, str) or not receiver for receiver in copy_receivers)
+        or any(not isinstance(receiver, str) or not receiver.strip() for receiver in copy_receivers)
     ):
         raise ValidationError("copy_receivers must be a list of signer IDs")
 
-    if not allow_empty and not signers:
+    if not signers:
         raise ValidationError(
             "At least one signer is required",
             {"signers": payload.get("signers") or payload.get("signer_ids")},
         )
-    if not allow_empty and method == "collect" and not entries:
+    if method == "collect" and not entries:
         raise ValidationError("collect assignments require at least one entry")
 
     body: dict[str, Any] = clean_params(
@@ -238,12 +237,7 @@ def _validate_signer_steps(signers: list[dict[str, Any]]) -> None:
     if any(step is not None for step in steps):
         if any(step is None for step in steps):
             raise ValidationError("Every signer must provide step when signing order is used")
-        numbered_steps = [
-            step for step in steps if isinstance(step, int) and not isinstance(step, bool)
-        ]
-        if len(numbered_steps) != len(steps):
-            raise ValidationError("Signer steps must be positive integers")
-        unique_steps = sorted(set(numbered_steps))
+        unique_steps = sorted({step for step in steps if step is not None})
         if unique_steps != list(range(1, len(unique_steps) + 1)):
             raise ValidationError("Signer steps must be contiguous starting at 1")
     for signer, step in zip(signers, steps, strict=True):
@@ -281,7 +275,6 @@ def _build_estimate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     body = build_assignment_payload(
         payload,
         allow_signers_without_id=True,
-        allow_empty=True,
     )
     if "signers" in body:
         body["signers"] = [
@@ -342,7 +335,7 @@ class AssignmentResource(BaseResource):
     Embedded signers have ``embedded: true`` and ``url: null`` in
     ``signing_urls``; mint a fresh iframe URL with :meth:`create_embed_session`.
     Email URLs open a page for requesting another invitation; they do not grant
-    signer access. WhatsApp-only signers also have a null URL on staging.
+    signer access. Signers notified only by WhatsApp also have a null URL.
     ``document_id`` is null after document deletion; ``sender_email`` is null
     after the sender deletes their user account.
 
@@ -437,12 +430,30 @@ class AssignmentResource(BaseResource):
         signers use Email or Whatsapp verification and need the Embed feature.
         They still receive their invitation, but their signing URL is null;
         use :meth:`create_embed_session` to open an iframe.
-        Staging also accepts ``sign_as`` from :class:`~assinafy.types.SignerCapacity`
+        ``sign_as`` takes a :class:`~assinafy.types.SignerCapacity`
         (for example Witness); omitted/null means Sign. It is fixed at creation
         and printed on the certificate, absent from invitations and webhooks.
         Read it with documents.signer_capacities(). Each signer has one capacity.
         See :func:`build_assignment_payload`
-        for full normalization rules. ``expires_at`` accepts an ISO 8601
+        for full normalization rules.
+
+        Verification and notification are coupled; send one, both or neither
+        and the missing side is inferred (neither means ``Email``). Each signer
+        takes exactly one notification method, checked before the request:
+
+        ============================  ====================  ===========================
+        ``verification_method``       ``notification``      Signer needs
+        ============================  ====================  ===========================
+        ``Email``                     ``Email``             an e-mail address
+        ``Whatsapp``                  ``Whatsapp``          ``whatsapp_phone_number``
+        ``DigitalCertificate``        Email or Whatsapp     CPF or CNPJ; alone in its
+                                                            step; ``virtual`` only
+        ``IdDocumentFaceMatchBasic``  Email or Whatsapp     a valid CPF (CNPJ refused)
+        ============================  ====================  ===========================
+
+        The plan must include each method sent (``403`` ``PlanRestricted``); a
+        free workspace takes at most three signers (``403``
+        ``FreePlanSignerLimit``). ``expires_at`` accepts an ISO 8601
         timestamp (a missing offset means UTC) or a date (23:59 UTC that day).
         Numeric values/text are Unix seconds; fractions are dropped by the API.
         None, zero and empty text mean no expiration. The server requires a
@@ -513,19 +524,14 @@ class AssignmentResource(BaseResource):
               "items": [{"id": "1031ff87...", "field": {"type": "virtual"},
                          "completed": false}],
               "summary": {"signer_count": 1, "completed_count": 0},
-              "signing_urls": [{"signer_id": "1031ff86...",
+              "signing_urls": [{"signer_id": "1031ff86...", "embedded": false,
                                 "url": "https://app.assinafy.com.br/sign/..."}]
             }
         """
         doc_id = self._path_id(document_id, "Document ID")
         body = build_assignment_payload(payload)
-        if not body.get("signers"):
-            raise ValidationError(
-                "At least one signer is required", {"signers": payload.get("signers")}
-            )
         self._logger.info(
-            "Creating assignment",
-            {"document_id": doc_id, "signers": len(body.get("signers") or [])},
+            "Creating assignment", {"document_id": doc_id, "signers": len(body["signers"])}
         )
         return self._call_dict(
             "Failed to create assignment",
@@ -541,7 +547,7 @@ class AssignmentResource(BaseResource):
 
         The published body accepts optional ``method``, ``entries``, and signer
         pricing descriptors containing ``verification_method`` and
-        ``notification_methods``; staging also accepts ``sign_as`` (capacity).
+        ``notification_methods``, plus ``sign_as`` (capacity).
         The document marks ``signers`` required only
         for ``virtual``, but the API prices per signer in both modes and
         rejects a signer-less estimate with ``400``, so the SDK requires at
@@ -665,9 +671,15 @@ class AssignmentResource(BaseResource):
         """``GET /sign?signer-access-code=...`` — assignment view for a signer.
 
         Returns the document-and-assignment view the signer is allowed to see.
-        Requires a valid signer access code obtained through the signer
-        verification flow; an invalid/expired code returns 401, and a 409 is
-        returned while a virtual assignment's document is still being prepared.
+        Requires the signer access code from the signing link (it has no
+        expiry; an unknown code returns 401). A ``409`` carries ``ApiError.code``
+        ``DocumentNotReady`` while the document is being prepared, held for an
+        identity review or certificated (retry with backoff), or
+        ``DocumentClosed`` once it declined, was cancelled, expired or failed
+        (do not retry). Until the signer enters the code sent to them, it
+        answers ``400`` with ``EmailVerificationRequired`` or
+        ``WhatsappVerificationRequired``; send that code with
+        :meth:`~assinafy.resources.signers.SignerResource.verify_code` first.
 
         ``expand="envelope"`` adds the code's envelope ``{id, name}`` or null.
         ``document_id`` opens another document in the same envelope that this
@@ -683,7 +695,9 @@ class AssignmentResource(BaseResource):
                                 "resends_left": null}}
 
         Other signer operations then return HTTP 410; certified-copy requests
-        still work. An open-code response includes these status/copy keys too.
+        still work. An open-code response includes these status/copy keys too,
+        as ``"is_signer_access_closed": false`` and ``"certified_copy":
+        {"available": false, "notification_method": null, "resends_left": null}``.
         The unwrapped document includes ``current_signer`` with their
         ``verification_method``, ``notification_methods`` and ``completed``
         state. Its assignment contains only this signer's items and omits
@@ -761,8 +775,20 @@ class AssignmentResource(BaseResource):
             [{"itemId": "615605f8...", "fieldId": "61521202...",
               "pageId": "615213ed...", "value": "John Doe"}]
 
-        Returns an object with the signing result; ``{}`` is a valid success
-        payload. Repeating a completed signature changes nothing and returns
+        Example response (``data`` envelope unwrapped)::
+
+            {"resource": "assignment", "id": "assignment-id",
+             "document_id": "document-id", "method": "collect",
+             "signers": [{"id": "signer-id", "full_name": "Example Signer",
+                          "email": null, "completed": true}],
+             "items": [{"id": "615605f8...", "completed": true}],
+             "summary": {"signer_count": 1, "completed_count": 1}}
+
+        ``{}`` is also a valid success payload. A ``400`` carries
+        ``ApiError.code`` ``SignerDataUnconfirmed``, ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``,
+        ``TermsNotAccepted`` or ``DigitalCertificateRequired`` when the signer
+        must finish that step first. Repeating a completed signature changes nothing and returns
         the current assignment. DigitalCertificate signers must use the hosted
         certificate flow instead; this endpoint returns HTTP 400 for them.
         The signer response exposes only their items, omits signing_urls and
@@ -833,7 +859,7 @@ class AssignmentResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            [{"sent_at": 1710000000,
+            [{"sent_at": "2026-07-07T12:00:00Z",
               "header": "Documento para assinatura: Contrato",
               "body": "Oi, Maria.\\n\\nJoão enviou um documento...",
               "buttons": [{"text": "Abrir documento"}],
@@ -980,10 +1006,13 @@ class AssignmentResource(BaseResource):
     def _identity_verification_path(
         self, document_id: str, assignment_id: str, signer_id: str
     ) -> str:
+        return f"{self._signer_path(document_id, assignment_id, signer_id)}/identity-verification"
+
+    def _signer_path(self, document_id: str, assignment_id: str, signer_id: str) -> str:
         doc_id = self._path_id(document_id, "Document ID")
         asg_id = self._path_id(assignment_id, "Assignment ID")
         sid = self._path_id(signer_id, "Signer ID")
-        return f"documents/{doc_id}/assignments/{asg_id}/signers/{sid}/identity-verification"
+        return f"documents/{doc_id}/assignments/{asg_id}/signers/{sid}"
 
     def create_embed_session(
         self, document_id: str, assignment_id: str, signer_id: str
@@ -1001,20 +1030,16 @@ class AssignmentResource(BaseResource):
             {"url": "https://app.assinafy.com.br/embed/example-token",
              "expires_at": "2030-01-01T12:05:00Z"}
 
-        HTTP 400: signer is not embedded; 403: plan lacks Embed; 404: unknown
+        HTTP 400: signer is not embedded; 403: plan lacks Embed, or the token
+        belongs to a third-party OAuth application; 404: unknown
         document/assignment/signer; 409: already signed, document not ready or
         unavailable, or embed origins missing; 429: over 30 sessions per signer
         per hour. No retries are automatic. For envelopes, a session on a
         pending document lists all of that signer's remaining documents.
         """  # noqa: E501
-        doc_id = self._path_id(document_id, "Document ID")
-        asg_id = self._path_id(assignment_id, "Assignment ID")
-        sid = self._path_id(signer_id, "Signer ID")
+        path = self._signer_path(document_id, assignment_id, signer_id)
         return self._call_dict(
-            "Failed to create embed session",
-            lambda: self._http.post(
-                f"documents/{doc_id}/assignments/{asg_id}/signers/{sid}/embed-sessions"
-            ),
+            "Failed to create embed session", lambda: self._http.post(f"{path}/embed-sessions")
         )
 
     def resend_notification(
@@ -1028,9 +1053,9 @@ class AssignmentResource(BaseResource):
         Resends a signer's signature-request notification and can send a real
         message. The notification channel is charged again; call
         :meth:`estimate_resend_cost` first when cost must be known.
-        The signer must be incomplete and the document pending signature.
-        Staging also requires an unexpired deadline, at least two minutes since
-        the last reminder and fewer than ten reminders in 24 hours. Documents
+        The signer must be incomplete and the document pending signature, with
+        an unexpired deadline, at least two minutes since the last reminder and
+        fewer than ten reminders in 24 hours (``400`` otherwise). Documents
         in an envelope share this signer limit, including envelope reminders.
         An ambiguous delivery counts; public invitation requests are separate.
         Request body: none.
@@ -1040,12 +1065,9 @@ class AssignmentResource(BaseResource):
             {"is_sent": true, "document_id": "1031ff86...",
              "signer_id": "1031ff86..."}
         """
-        doc_id = self._path_id(document_id, "Document ID")
-        asg_id = self._path_id(assignment_id, "Assignment ID")
-        sid = self._path_id(signer_id, "Signer ID")
+        path = self._signer_path(document_id, assignment_id, signer_id)
         return self._call_dict(
-            "Failed to resend signer notification",
-            lambda: self._http.put(f"documents/{doc_id}/assignments/{asg_id}/signers/{sid}/resend"),
+            "Failed to resend signer notification", lambda: self._http.put(f"{path}/resend")
         )
 
     def estimate_resend_cost(
@@ -1069,12 +1091,8 @@ class AssignmentResource(BaseResource):
                             "name": "Whatsapp Notification Resend", "cost": 0.45}],
              "credit_balance": 10, "has_sufficient_credits": true}
         """  # noqa: E501
-        doc_id = self._path_id(document_id, "Document ID")
-        asg_id = self._path_id(assignment_id, "Assignment ID")
-        sid = self._path_id(signer_id, "Signer ID")
+        path = self._signer_path(document_id, assignment_id, signer_id)
         return self._call_dict(
             "Failed to estimate resend cost",
-            lambda: self._http.post(
-                f"documents/{doc_id}/assignments/{asg_id}/signers/{sid}/estimate-resend-cost"
-            ),
+            lambda: self._http.post(f"{path}/estimate-resend-cost"),
         )

@@ -65,10 +65,29 @@ class TestDocumentResource:
 
         assert http.last_url == "accounts/other-acc/documents"
 
-    def test_upload_rejects_non_pdf_extension(self) -> None:
+    def test_upload_rejects_unsupported_extension(self) -> None:
         resource = DocumentResource(MockHttp(), "acc")
-        with pytest.raises(ValidationError, match="PDF"):
+        with pytest.raises(ValidationError, match="PDF, DOC, DOCX and ODT"):
             resource.upload({"buffer": b"hello", "file_name": "contract.txt"})
+
+    @pytest.mark.parametrize(
+        ("file_name", "media_type"),
+        [
+            ("contract.PDF", "application/pdf"),
+            ("contract.doc", "application/msword"),
+            (
+                "contract.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            ("contract.odt", "application/vnd.oasis.opendocument.text"),
+        ],
+    )
+    def test_upload_sends_convertible_files_with_their_media_type(
+        self, file_name: str, media_type: str
+    ) -> None:
+        http = MockHttp()
+        DocumentResource(http, "acc").upload({"buffer": b"data", "file_name": file_name})
+        assert http.last_kwargs["files"] == {"file": (file_name, b"data", media_type)}
 
     def test_upload_rejects_empty_buffer(self) -> None:
         resource = DocumentResource(MockHttp(), "acc")
@@ -256,6 +275,24 @@ class TestDocumentResource:
 
         with pytest.raises(ValidationError, match="Unknown document artifact"):
             resource.download("doc-1", "unknown")  # type: ignore[arg-type]
+
+        http.last_url = ""
+        with pytest.raises(ValidationError, match="only the original"):
+            resource.download("doc-1", signer_access_code="code")
+        for call in (
+            lambda: resource.thumbnail("doc-1", artifact=1),  # type: ignore[arg-type]
+            lambda: resource.thumbnail("doc-1", artifact="certificated", signer_access_code="c"),
+            lambda: resource.download_page(
+                "doc-1", "p", artifact="certificated", signer_access_code="c"
+            ),
+        ):
+            with pytest.raises(ValidationError):
+                call()
+        assert http.last_url == ""
+        resource.thumbnail("doc-1", artifact="original")
+        assert http.last_kwargs["params"] == {"artifact": "original"}
+        assert resource.download("doc-1", "original", signer_access_code="code") == b"pdf"
+        assert http.last_url == "documents/doc-1/download/original"
 
         assert resource.thumbnail("doc-1") == b"pdf"
         assert http.last_url == "documents/doc-1/thumbnail"
@@ -530,3 +567,21 @@ class TestTemplateDocuments:
 
         assert http.last_url == "accounts/acc/templates/template-1/documents/estimate-cost"
         assert http.last_kwargs["json"] == {"signers": signers}
+
+
+def test_cancel_puts_without_body_and_returns_document() -> None:
+    http = MockHttp()
+    assert DocumentResource(http, "acc").cancel("doc-1") == {"ok": True}
+    assert http.last_url == "documents/doc-1/cancel"
+    assert http.last_kwargs == {}
+    with pytest.raises(ValidationError):
+        DocumentResource(http, "acc").cancel("../x")
+
+
+def test_template_signer_step_error_names_the_step() -> None:
+    from assinafy.resources.documents import _validate_template_signers
+
+    with pytest.raises(ValidationError, match="step must be a positive integer"):
+        _validate_template_signers([{"role_id": "r", "id": "s", "step": 0}])
+    with pytest.raises(ValidationError, match="role_id is required"):
+        _validate_template_signers([{"role_id": " ", "id": "s"}])

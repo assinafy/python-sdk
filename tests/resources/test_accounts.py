@@ -52,6 +52,7 @@ class TestAccountResource:
         }
         assert requests[2].method == "GET"
         assert requests[2].url.path == "/v1/accounts/acc-1"
+        assert requests[2].url.query == b""
         assert requests[3].method == "PUT"
         assert requests[3].url.path == "/v1/accounts/acc-1"
         assert json.loads(requests[3].content) == {"name": "Renamed"}
@@ -318,3 +319,34 @@ def test_policy_accepts_empty_event_map_with_an_owner_setting() -> None:
     resource, client = _resource(httpx.MockTransport(handler))
     with client:
         assert resource.update_notification_policy(body) == body
+
+
+def test_get_expand_accepts_list_and_update_omits_none() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"status": 200, "data": {"id": "acc-1"}})
+
+    resource, client = _resource(httpx.MockTransport(handler))
+    try:
+        resource.get(expand=["signing_features"])
+        resource.update({"name": "Renamed", "notification_sender_type": None})
+        with pytest.raises(ValidationError):
+            resource.get(expand="usage")
+        with pytest.raises(ValidationError, match="At least one"):
+            resource.update({"name": None})
+    finally:
+        client.close()
+    assert requests[0].url.params["expand"] == "signing_features"
+    assert json.loads(requests[1].content) == {"name": "Renamed"}
+    assert len(requests) == 2
+
+
+def test_update_rejects_unknown_none_key() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("unexpected request")
+
+    resource, client = _resource(httpx.MockTransport(handler))
+    with client, pytest.raises(ValidationError, match="Unknown account fields"):
+        resource.update({"name": "Acme", "typo": None})

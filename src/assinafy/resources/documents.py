@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import os
 import time
 from typing import Any
 
@@ -24,6 +25,13 @@ from ..utils import (
 from .base import BaseResource
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+# The API converts Word and OpenDocument text files to PDF on upload.
+_UPLOAD_MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".odt": "application/vnd.oasis.opendocument.text",
+}
 
 _READY_STATUSES = frozenset(
     {"metadata_ready", "pending_signature", "pending_identity_review", "certificated"}
@@ -78,13 +86,15 @@ class DocumentResource(BaseResource):
         source: dict[str, Any],
         account_id: str | None = None,
     ) -> dict[str, Any]:
-        """``POST /accounts/{account_id}/documents`` — upload a PDF.
+        """``POST /accounts/{account_id}/documents`` — upload a document.
 
         ``source`` is either ``{"file_path": "..."}`` or
         ``{"buffer": b"...", "file_name": "name.pdf"}``. The uploader sends
-        ``multipart/form-data`` with the documented ``file`` part. Local
-        validation enforces a ``.pdf`` extension and the 25 MB API limit (the
-        API additionally limits documents to 2000 pages).
+        ``multipart/form-data`` with the documented ``file`` part. PDF, Word
+        (``.doc``, ``.docx``) and OpenDocument text (``.odt``) files are accepted;
+        the API converts the latter to PDF. Local validation enforces one of
+        those extensions and the 25 MB API limit (the API additionally limits
+        documents to 2000 pages).
 
         ``account_id`` overrides the client's default account for this call.
 
@@ -101,7 +111,7 @@ class DocumentResource(BaseResource):
              "updated_at": "2026-06-05T20:50:44Z", "pages": []}
         """
         buffer, file_name = load_file_source(source)
-        _validate_upload(buffer, file_name)
+        media_type = _validate_upload(buffer, file_name)
 
         acc_id = self._account_id(account_id)
         self._logger.info("Uploading document", {"file_name": file_name, "size": len(buffer)})
@@ -110,7 +120,7 @@ class DocumentResource(BaseResource):
             "Document upload failed",
             lambda: self._http.post(
                 f"accounts/{acc_id}/documents",
-                files={"file": (file_name, buffer, "application/pdf")},
+                files={"file": (file_name, buffer, media_type)},
             ),
         )
         if not document or not document.get("id"):
@@ -410,8 +420,10 @@ class DocumentResource(BaseResource):
         Valid artifacts: ``original``, ``certificated``, ``certificate-page``,
         ``pades``, and ``bundle``. ``pades`` exists only for documents signed
         with ICP-Brasil certificates. Returns the raw PDF/ZIP bytes.
-        With ``signer_access_code``, only ``original`` is available (HTTP 403
-        for other artifacts), and workspace credentials are omitted.
+        With ``signer_access_code``, only ``original`` is available (other
+        artifacts are refused before the request, as the API answers ``403``),
+        and workspace credentials are omitted; signers receive the certified
+        copy by e-mail or WhatsApp.
 
         Request body: none.
         """
@@ -419,6 +431,8 @@ class DocumentResource(BaseResource):
         artifact = self._require_id(artifact_name, "Artifact name")
         if artifact not in DOCUMENT_ARTIFACT_NAMES:
             raise ValidationError(f"Unknown document artifact: {artifact}")
+        if signer_access_code is not None and artifact != "original":
+            raise ValidationError("A signer access code can download only the original artifact")
         query = self._signer_query(signer_access_code) if signer_access_code is not None else {}
         return self._call_binary(
             "Failed to download document",
@@ -432,12 +446,13 @@ class DocumentResource(BaseResource):
         artifact: str | None = None,
         signer_access_code: str | None = None,
     ) -> bytes:
-        """``GET /documents/{document_id}/thumbnail`` — first-page thumbnail (JPEG bytes).
+        """``GET /documents/{document_id}/thumbnail`` — first-page thumbnail (image bytes).
 
         ``artifact="certificated"`` renders signatures and stamps for workspace
-        callers. It returns 404 before certification or with a signer code,
-        and 503 with ``Retry-After`` while rendering is busy. Other artifact
-        values are ignored by the API. Signed renders are not cacheable.
+        callers. It returns 404 before certification and 503 with
+        ``Retry-After`` while rendering is busy; it is refused locally with a
+        signer code (the API answers 404). Other ``artifact`` values are ignored
+        by the API. Signed renders are not cacheable.
         An optional ``signer_access_code`` sends only that code.
         Request body: none.
         """
@@ -456,7 +471,7 @@ class DocumentResource(BaseResource):
         artifact: str | None = None,
         signer_access_code: str | None = None,
     ) -> bytes:
-        """``GET /documents/{document_id}/pages/{page_id}/download`` — page image (JPEG bytes).
+        """``GET /documents/{document_id}/pages/{page_id}/download`` — page image (image bytes).
 
         An optional ``signer_access_code`` sends only that code; the server
         checks that the signer can access the document.
@@ -487,12 +502,14 @@ class DocumentResource(BaseResource):
         accepts ``page``, ``per_page`` (sent as ``per-page``), and ``sort``;
         ``sort="id"`` selects oldest first. Request successive pages until an
         empty list is returned to read the full history. Each activity's
-        ``payload`` contains an event-specific snapshot.
+        ``payload`` contains an event-specific snapshot, or ``[]`` for events
+        that record nothing (``document_uploaded``, ``document_metadata_ready``,
+        ``document_prepared``).
 
         Example response (``data`` envelope unwrapped)::
 
             [{"id": 8257, "event": "document_uploaded",
-              "message": "Documento criado.", "payload": null,
+              "message": "Documento criado.", "payload": [],
               "origin": {"ip": "192.0.2.1",
                          "user-agent": "Assinafy-Python-SDK/v<package-version>"},
               "created_at": "2026-06-05T20:50:44Z"}]
@@ -512,7 +529,7 @@ class DocumentResource(BaseResource):
         Returns [{"signer_id": "signer-id", "sign_as": "Witness"}] in assignment
         signer order, or [] before assignment. Omitted capacities read as Sign.
         Only this endpoint returns capacities; they are absent from webhooks.
-        OAuth requires documents:read. Available on staging before production.
+        OAuth requires documents:read.
         """
         doc_id = self._path_id(document_id, "Document ID")
         return self._call_plain_list(
@@ -532,7 +549,7 @@ class DocumentResource(BaseResource):
 
         Status is sent/delivered/opened/failed; timestamps are nullable ISO 8601.
         An open/click or WhatsApp read receipt is a hint, not proof of reading.
-        OAuth requires documents:read. Available on staging before production.
+        OAuth requires documents:read.
         """
         doc_id = self._path_id(document_id, "Document ID")
         return self._call_plain_list(
@@ -550,7 +567,6 @@ class DocumentResource(BaseResource):
               "government_id": null, "has_accepted_terms": false}]
 
         Requires workspace credentials; OAuth applications receive 403.
-        Available on staging before production.
         """
         doc_id = self._path_id(document_id, "Document ID")
         return self._call_plain_list(
@@ -569,7 +585,6 @@ class DocumentResource(BaseResource):
         email when signing finishes, is declined or expires, with no file/link.
         Watchers can change until the document ends. The server checks contact
         membership, email and document state. OAuth applications receive 403.
-        Available on staging before production.
         """
         doc_id = self._path_id(document_id, "Document ID")
         if not isinstance(watcher_ids, list) or any(
@@ -590,9 +605,11 @@ class DocumentResource(BaseResource):
         The API only permits deletion when the document is in a deletable
         status (``metadata_ready``, ``expired``, ``pending_signature``,
         ``pending_identity_review``, ``rejected_by_signer``, ``rejected_by_user``,
-        ``failed``). Deleting a document awaiting identity review cancels it and
-        notifies the signers. A 400 is
-        returned otherwise and surfaced as :class:`~assinafy.errors.ApiError`.
+        ``failed``). A document out for signature or awaiting identity review
+        is first cancelled, as :meth:`cancel` does, which notifies its signers.
+        A 400 is returned otherwise, and a 409 with ``ApiError.code``
+        ``EnvelopeOpen`` while the document belongs to an open envelope; both
+        surface as :class:`~assinafy.errors.ApiError`.
         Request body: none. OpenAPI returns ``data: []`` on success; the SDK
         maps that empty result to ``None``.
         """
@@ -600,6 +617,37 @@ class DocumentResource(BaseResource):
         return self._call_void(
             "Failed to delete document",
             lambda: self._http.delete(f"documents/{doc_id}"),
+        )
+
+    def cancel(self, document_id: str) -> dict[str, Any]:
+        """``PUT /documents/{document_id}/cancel`` — cancel and keep a document.
+
+        Cancels a document out for signature (``pending_signature``) or held
+        for an identity review (``pending_identity_review``): it moves to
+        ``rejected_by_user``, its signers and owner are told, and the document,
+        its files and history stay. Request body: none.
+
+        Refusals surface as :class:`~assinafy.errors.ApiError`: ``400`` when the
+        document is in another status; ``409`` with ``code`` ``DocumentClosed``
+        once every signer has signed (certification is underway or done), or
+        ``EnvelopeOpen`` for a document of an open envelope — cancel the
+        envelope or remove the document from it instead.
+
+        Example response (``data`` envelope unwrapped; the complete document
+        shape documented on :class:`DocumentResource`)::
+
+            {"resource": "document", "id": "document-id",
+             "account_id": "account-id", "name": "contract.pdf",
+             "status": "rejected_by_user", "is_closed": true,
+             "decline_reason": null, "declined_by": null, "tags": [],
+             "assignment": {"resource": "assignment", "id": "assignment-id"},
+             "created_at": "2026-06-03T03:54:16Z",
+             "updated_at": "2026-06-03T04:10:02Z"}
+        """
+        doc_id = self._path_id(document_id, "Document ID")
+        return self._call_dict(
+            "Failed to cancel document",
+            lambda: self._http.put(f"documents/{doc_id}/cancel"),
         )
 
     def create_from_template(
@@ -762,9 +810,11 @@ class DocumentResource(BaseResource):
              "status": "certificated", "page_count": "1",
              "signer_count": "1", "completed_count": 1,
              "completed_at": "2026-06-03T03:54:16Z",
+             "certificated_at": "2026-06-03T03:54:17Z",
              "verified_at": "2026-06-03T03:55:00Z", "is_valid": true,
              "message": ""}
 
+        ``certificated_at`` is null when no certification event is recorded.
         ``agreement_code`` is the agreement code printed on the document
         certificate. It is nullable: it can be ``None`` (or absent, as on the
         sandbox today) even when ``is_valid`` is true, so never assume a
@@ -816,7 +866,7 @@ class DocumentResource(BaseResource):
         other value raises :class:`~assinafy.errors.ValidationError`. The
         keyword ``email=`` is kept as an alias of ``recipient`` and sends the
         same body. Public endpoint: no client credentials are sent.
-        Staging resends the existing link/code without renewing it, at most once
+        The API resends the existing link/code without renewing it, at most once
         per two minutes per signer across an envelope. The deadline must not
         have passed and the signer's turn must have started. HTTP 200 means
         accepted, not delivered; a failed send may still count toward the limit.
@@ -890,7 +940,7 @@ class DocumentResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
-        body = {"tags": _validate_tag_ids(tags, allow_empty=True)}
+        body = {"tags": _validate_tag_ids(tags)}
         return self._call_plain_list(
             "Failed to replace document tags",
             lambda: self._http.put(
@@ -925,7 +975,7 @@ class DocumentResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
-        body = {"tags": _validate_tag_ids(tags, allow_empty=True)}
+        body = {"tags": _validate_tag_ids(tags)}
         return self._call_plain_list(
             "Failed to append document tags",
             lambda: self._http.post(
@@ -963,27 +1013,32 @@ def _render_query(
 ) -> dict[str, Any]:
     if artifact is not None and not isinstance(artifact, str):
         raise ValidationError("artifact must be a string")
+    if artifact == "certificated" and signer_access_code is not None:
+        raise ValidationError("Signed renders are not available with a signer access code")
     query = resource._signer_query(signer_access_code) if signer_access_code is not None else {}
     return {**query, **clean_params({"artifact": artifact})}
 
 
-def _validate_upload(buffer: bytes, file_name: str) -> None:
+def _validate_upload(buffer: bytes, file_name: str) -> str:
+    """Check the upload and return the media type of its ``file`` part."""
     if not buffer:
         raise ValidationError("File buffer is empty", {"file_name": file_name})
-    if not file_name.lower().endswith(".pdf"):
-        raise ValidationError("Only PDF files are supported", {"file_name": file_name})
+    media_type = _UPLOAD_MEDIA_TYPES.get(os.path.splitext(file_name)[1].lower())
+    if media_type is None:
+        raise ValidationError(
+            "Only PDF, DOC, DOCX and ODT files are supported", {"file_name": file_name}
+        )
     if len(buffer) > MAX_UPLOAD_BYTES:
         raise ValidationError(
             "File size exceeds maximum allowed (25MB)",
             {"file_size": len(buffer), "max_size": MAX_UPLOAD_BYTES},
         )
+    return media_type
 
 
-def _validate_tag_ids(tags: list[str], allow_empty: bool) -> list[str]:
+def _validate_tag_ids(tags: list[str]) -> list[str]:
     if not isinstance(tags, list):
         raise ValidationError("tags must be a list")
-    if not tags and not allow_empty:
-        raise ValidationError("At least one tag ID is required")
     if any(not isinstance(tag, str) or not tag.strip() for tag in tags):
         raise ValidationError("Tag IDs must be non-empty strings", {"tags": tags})
     return tags

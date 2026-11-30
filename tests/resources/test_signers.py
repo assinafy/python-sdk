@@ -408,3 +408,28 @@ class TestSignerResource:
         assert http.last_url == "signature/initial"
         assert http.last_kwargs["params"] == {"signer-access-code": "code"}
         assert result == b"png-bytes"
+
+
+@pytest.mark.parametrize("code", [None, "", "   "])
+def test_signer_facing_methods_reject_missing_code_before_io(code: str | None) -> None:
+    http = MockHttp()
+    resource = SignerResource(http)
+    for call in (
+        lambda: resource.get_self(code),  # type: ignore[arg-type]
+        lambda: resource.accept_terms(code),  # type: ignore[arg-type]
+        lambda: resource.verify_code(code, "123456"),  # type: ignore[arg-type]
+        lambda: resource.verify_email(code, "123456"),  # type: ignore[arg-type]
+        lambda: resource.confirm_data("doc-1", code, {"email": "a@example.com"}),  # type: ignore[arg-type]
+        lambda: resource.upload_signature(code, b"\x89PNG"),  # type: ignore[arg-type]
+        lambda: resource.download_signature(code),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(ValidationError):
+            call()
+    assert http.calls == []
+
+
+def test_upload_signature_accepts_jpeg() -> None:
+    http = MockHttp()
+    SignerResource(http).upload_signature("code", b"\xff\xd8\xff", content_type="image/jpeg")
+    assert http.last_url == "signature"
+    assert http.last_kwargs["headers"] == {"Content-Type": "image/jpeg"}

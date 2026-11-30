@@ -25,7 +25,6 @@ class TestAssinafyClient:
         assert client.signers is not None
         assert client.assignments is not None
         assert client.webhooks is not None
-        assert client.authentication is not None
         assert client.fields is not None
         assert client.tags is not None
         assert client.signer_documents is not None
@@ -120,11 +119,6 @@ class TestAssinafyClient:
         client._http._transport = httpx.MockTransport(handler)
         http = client.get_http_client()
         public_routes = [
-            ("POST", "login"),
-            ("PUT", "authentication/request-password-reset"),
-            ("PUT", "authentication/reset-password"),
-            ("POST", "authentication/mfa/verify"),
-            ("POST", "authentication/social-login"),
             ("GET", "documents/hash/verify"),
             ("GET", "public/documents/doc"),
             ("PUT", "public/documents/doc/send-token"),
@@ -169,6 +163,7 @@ class TestAssinafyClient:
         http.post("documents/doc/assignments/estimate-cost")
         http.put("documents/doc/assignments/assignment/signers/signer/resend")
         http.put("documents/doc/assignments/assignment/reset-expiration")
+        http.put("documents/doc/cancel")
         for method, path in signer_code_routes:
             http.request(method, path)
         http.get("accounts/acc")

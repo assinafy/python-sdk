@@ -147,7 +147,8 @@ def _build_tag_payload(payload: dict[str, Any], require_name: bool) -> dict[str,
         name = payload["name"]
         if not isinstance(name, str) or not name.strip():
             raise ValidationError("Tag name is required")
-        if len(name) > 64:
+        # The API trims and collapses whitespace before applying the limit.
+        if len(" ".join(name.split())) > 64:
             raise ValidationError("Tag name cannot exceed 64 characters")
         body["name"] = name
     elif require_name:

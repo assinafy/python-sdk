@@ -100,3 +100,10 @@ class TestTagResource:
     def test_rejects_name_over_documented_limit(self) -> None:
         with pytest.raises(ValidationError, match="64"):
             TagResource(MockHttp(), "acc").create({"name": "x" * 65})
+
+
+def test_name_limit_applies_after_whitespace_is_collapsed() -> None:
+    http = MockHttp()
+    name = "  " + "x" * 64 + "  "
+    TagResource(http, "acc").create({"name": name})
+    assert http.last_kwargs["json"] == {"name": name}

@@ -635,3 +635,37 @@ def test_related_document_expansion_and_large_page_size_are_forwarded(
     with pytest.raises(ValidationError, match="expand"):
         client.contracts.related("document-id", expand="unknown")
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"parent_document_id": "p", "relation_type": "renewal", "status": "active"},
+        {"parent_document_id": "p", "relation_type": "termination", "value": 10},
+        {"parent_document_id": "p", "relation_type": "amendment", "owner_id": "u"},
+    ],
+)
+def test_link_refuses_terms_its_relation_cannot_change(
+    recording_client: tuple[AssinafyClient, list[httpx.Request]], payload: dict[str, object]
+) -> None:
+    client, requests = recording_client
+    with pytest.raises(ValidationError, match="link cannot change"):
+        client.contracts.update("document-id", payload)
+    assert requests == []
+
+
+def test_link_terms_and_list_expand_are_sent(
+    recording_client: tuple[AssinafyClient, list[httpx.Request]],
+) -> None:
+    client, requests = recording_client
+    body = {
+        "parent_document_id": "p",
+        "relation_type": "renewal",
+        "end_date": "2028-10-31",
+        "value": 10,
+        "updated_at": "2026-10-28T12:00:00.5Z",
+    }
+    client.contracts.update("document-id", body)
+    client.contracts.related("document-id", expand=["document"])
+    assert json.loads(requests[0].content) == body
+    assert requests[1].url.params["expand"] == "document"

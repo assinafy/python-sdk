@@ -28,6 +28,7 @@ DocumentArtifactName = Literal["original", "certificated", "certificate-page", "
 DOCUMENT_ARTIFACT_NAMES = frozenset(get_args(DocumentArtifactName))
 
 AssignmentMethod = Literal["virtual", "collect"]
+ASSIGNMENT_METHODS = frozenset(get_args(AssignmentMethod))
 
 ContractStatus = Literal["draft", "active", "expired", "terminated"]
 CONTRACT_STATUSES = frozenset(get_args(ContractStatus))
@@ -60,6 +61,7 @@ OAuthGrantType = Literal[
 ]
 
 OAuthTokenTypeHint = Literal["access_token", "refresh_token"]
+OAUTH_TOKEN_TYPE_HINTS = frozenset(get_args(OAuthTokenTypeHint))
 
 WebhookEventType = Literal[
     "document_contract_updated",
@@ -76,6 +78,8 @@ WebhookEventType = Literal[
     "assignment_created",
     "document_ready",
     "signature_requested",
+    "signature_reminder_sent",
+    "signature_request_delivery_failed",
     "signer_created",
     "signer_email_verified",
     "signer_whatsapp_verified",
@@ -89,6 +93,8 @@ WebhookEventType = Literal[
     "signer_signed_document",
     "signer_rejected_document",
     "user_rejected_document",
+    "document_expiring",
+    "document_expired",
     "document_processing_failed",
     "template_created",
     "template_processed",

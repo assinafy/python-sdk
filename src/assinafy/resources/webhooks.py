@@ -103,9 +103,9 @@ class WebhookResource(BaseResource):
         if events is None or is_active is None:
             current = self.get(acc_id)
             if events is None:
-                events = (current or {}).get("events") if current else _DEFAULT_EVENTS
+                events = current.get("events") if current else _DEFAULT_EVENTS
             if is_active is None:
-                is_active = (current or {}).get("is_active", True) if current else True
+                is_active = current.get("is_active", True) if current else True
 
         body = {
             "url": payload["url"],

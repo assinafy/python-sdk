@@ -107,6 +107,8 @@ def validate_datetime(value: Any, name: str, *, allow_none: bool = False) -> Non
     if not isinstance(value, str) or not _RFC3339_RE.fullmatch(value):
         raise ValidationError(f"{name} must be an RFC 3339 timestamp")
     candidate = value[:-1] + "+00:00" if value[-1] in "Zz" else value
+    # Python 3.10 parses only 3- or 6-digit fractions; the API ignores the fraction.
+    candidate = re.sub(r"\.([0-9]+)", lambda m: "." + m.group(1).ljust(6, "0")[:6], candidate)
     try:
         datetime.fromisoformat(candidate)
     except ValueError as err:

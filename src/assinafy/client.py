@@ -13,7 +13,6 @@ from ._version import __version__
 from .errors import AssinafyError, ValidationError
 from .resources.accounts import AccountResource
 from .resources.assignments import AssignmentResource, build_assignment_payload
-from .resources.authentication import AuthenticationResource
 from .resources.contracts import ContractResource
 from .resources.documents import DocumentResource
 from .resources.embed import EmbedResource
@@ -42,17 +41,12 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("GET", "sign/theme"),
         ("GET", "signers/self"),
         ("GET", "signers/identity-verification"),
-        ("POST", "authentication/mfa/verify"),
-        ("POST", "authentication/social-login"),
-        ("POST", "login"),
         ("POST", "oauth/revoke"),
         ("POST", "oauth/token"),
         ("POST", "signature"),
         ("POST", "sign/certified-copy"),
         ("POST", "signers/identity-verification"),
         ("POST", "verify"),
-        ("PUT", "authentication/request-password-reset"),
-        ("PUT", "authentication/reset-password"),
         ("PUT", "signers/accept-terms"),
         ("PUT", "signers/documents/decline-multiple"),
         ("PUT", "signers/documents/sign-multiple"),
@@ -95,18 +89,17 @@ class AssinafyClient:
 
     Args:
         api_key: API key sent as the ``X-Api-Key`` header. Preferred.
-        token: Access token sent as ``Authorization: Bearer ...``. Used when
-            ``api_key`` is not provided.
+        token: OAuth 2.1 access token sent as ``Authorization: Bearer ...``,
+            obtained through :meth:`oauth`. Used when ``api_key`` is not provided.
         account_id: Workspace/account ID used as the default for account-scoped
             methods (e.g. ``documents.list``). May be overridden per call.
         base_url: API base URL. Defaults to ``https://api.assinafy.com.br/v1``
             (use ``https://sandbox.assinafy.com.br/v1`` for sandbox). It must
             carry only scheme, host, port, and path: embedded credentials
             (``user:pass@``), a query string, or a fragment are rejected.
-            Plaintext ``http://`` is rejected for every non-loopback host:
-            ``login``, ``verify_mfa``, ``social_login``, ``change_password``,
-            ``reset_password`` and ``create_api_key`` put secrets in the request
-            body even when the client itself carries no ``api_key`` or ``token``.
+            Plaintext ``http://`` is rejected for every non-loopback host,
+            because API keys, bearer tokens, signer access codes and OAuth
+            client secrets would otherwise travel unencrypted.
         webhook_secret: Webhook endpoint signing secret (``whsec_...``) used by
             :attr:`webhook_verifier`; see :meth:`WebhookVerifier.verify_delivery`.
         timeout: Per-request timeout in seconds.
@@ -181,7 +174,6 @@ class AssinafyClient:
             event_hooks={"request": [self._prepare_request]},
         )
 
-        self.authentication = AuthenticationResource(self._http, None, self._logger)
         self.accounts = AccountResource(self._http, account_id, self._logger)
         self.users = UserResource(self._http, account_id, self._logger)
         self.documents = DocumentResource(self._http, account_id, self._logger)
@@ -210,11 +202,12 @@ class AssinafyClient:
         copy_receivers: list[str] | None = None,
         account_id: str | None = None,
     ) -> dict[str, Any]:
-        """Upload a PDF, create signers, and start a virtual signature workflow.
+        """Upload a document, create signers, and start a virtual signature workflow.
 
         Convenience helper that chains three documented endpoints:
 
-        1. ``POST /accounts/{account_id}/documents`` to upload the PDF
+        1. ``POST /accounts/{account_id}/documents`` to upload the PDF, DOC,
+           DOCX or ODT file (the API converts the latter to PDF)
         2. ``POST /accounts/{account_id}/signers`` for each signer dict
         3. ``POST /documents/{document_id}/assignments`` with ``method=virtual``
 

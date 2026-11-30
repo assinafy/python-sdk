@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import builtins
 import re
 from datetime import date
 from decimal import Decimal
@@ -7,7 +8,7 @@ from typing import Any
 
 from ..errors import ValidationError
 from ..types import CONTRACT_RELATION_TYPES, CONTRACT_STATUSES
-from ..utils import QUERY_PARAM_ALIASES, clean_params, validate_datetime
+from ..utils import QUERY_PARAM_ALIASES, clean_params, normalize_expand, validate_datetime
 from .base import BaseResource
 
 _TERM_FIELDS = {
@@ -28,6 +29,26 @@ _TERM_FIELDS = {
     "relation_type",
     "updated_at",
 }
+
+# Terms each kind of linked instrument may change, besides the link keys.
+_LINK_TERMS = {
+    "amendment": {
+        "value",
+        "currency",
+        "start_date",
+        "end_date",
+        "auto_renew",
+        "renewal_term_months",
+        "notice_period_days",
+        "counterparty_name",
+        "counterparty_taxpayer_id",
+        "metadata",
+    },
+    "renewal": {"end_date", "value"},
+    "termination": {"end_date"},
+}
+_LINK_FIELDS = {"parent_document_id", "relation_type", "updated_at"}
+_EXPANSIONS = frozenset({"document"})
 
 
 class ContractResource(BaseResource):
@@ -114,8 +135,8 @@ class ContractResource(BaseResource):
             "-updated_at",
         }:
             raise ValidationError("sort must be end_date or updated_at, optionally prefixed with -")
-        if "expand" in query and query["expand"] != "document":
-            raise ValidationError("expand must be document")
+        if "expand" in query:
+            query["expand"] = normalize_expand(query["expand"], _EXPANSIONS)
         return self._call_list(
             "Failed to list contracts",
             lambda: self._http.get(f"accounts/{aid}/contracts", params=query),
@@ -205,7 +226,10 @@ class ContractResource(BaseResource):
         on the first link. Renewal deltas take end_date/value, termination only
         end_date; amendment deltas take value/currency, dates, auto_renew,
         renewal_term_months, notice_period_days, counterparty fields and metadata.
-        A later PUT merges a pending delta; null drops its key. A null
+        Other keys sent with ``relation_type`` are refused before the request
+        (the API answers ``400`` ``TermNotAllowed``). A changed ``end_date``
+        starts a new ``term``. A later PUT merges a pending delta; null drops
+        its key. A null
         parent_document_id unlinks it. The response is the amendment shape in
         :meth:`get`; terms apply only when certificated, in signing order.
         Applied links are read-only. The API checks state-dependent rules and
@@ -215,10 +239,21 @@ class ContractResource(BaseResource):
         body = _validate_payload(payload, _TERM_FIELDS)
         if not body:
             raise ValidationError("Contract terms require at least one field")
+        relation = body.get("relation_type")
+        if relation is not None:
+            refused = body.keys() - _LINK_TERMS[relation] - _LINK_FIELDS
+            if refused:
+                raise ValidationError(
+                    f"A {relation} link cannot change: {', '.join(sorted(refused))}"
+                )
         return self._call_dict("Failed to update contract", lambda: self._http.put(path, json=body))
 
     def related(
-        self, document_id: str, account_id: str | None = None, *, expand: str | None = None
+        self,
+        document_id: str,
+        account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> dict[str, Any]:
         """GET /v1/accounts/{accountId}/documents/{documentId}/contract/related.
 
@@ -237,12 +272,11 @@ class ContractResource(BaseResource):
         ``amendments`` contains links with the complete shape shown in :meth:`get`,
         applied first by number, then pending instruments.
         """
-        if expand is not None and expand != "document":
-            raise ValidationError("expand must be document")
+        params = clean_params({"expand": normalize_expand(expand, _EXPANSIONS)})
         path = self._path(document_id, account_id)
         return self._call_dict(
             "Failed to get related contracts",
-            lambda: self._http.get(f"{path}/related", params=clean_params({"expand": expand})),
+            lambda: self._http.get(f"{path}/related", params=params),
         )
 
     def renew(
@@ -319,8 +353,9 @@ class ContractResource(BaseResource):
 def _check_fields(payload: dict[str, Any], allowed: set[str]) -> None:
     if not isinstance(payload, dict):
         raise ValidationError("Contract parameters must be a mapping")
-    if payload.keys() - allowed:
-        raise ValidationError("Unknown contract fields")
+    unknown = payload.keys() - allowed
+    if unknown:
+        raise ValidationError(f"Unknown contract fields: {', '.join(sorted(unknown))}")
 
 
 def _integer(value: Any, name: str, minimum: int, maximum: int | None = None) -> None:

@@ -5,7 +5,7 @@
 Python SDK for the [Assinafy API](https://api.assinafy.com.br/v1/docs) — the
 Brazilian electronic-signature platform.
 
-The SDK is synchronous, built on `httpx`, and provides the Assinafy API resources: accounts, users, authentication, OAuth,
+The SDK is synchronous, built on `httpx`, and provides the Assinafy API resources: accounts, users, OAuth,
 documents, signers, signer documents, assignments, field definitions,
 templates, tags, contracts, envelopes, scheduled sends, embedded signing, and webhooks. Every public method names the verb and path it
 calls and documents its request body and unwrapped response; shared resource
@@ -39,7 +39,6 @@ shapes are documented once and referenced by the methods that return them.
   - [Discovery and OpenID Connect](#discovery-and-openid-connect)
   - [OAuth checklist](#oauth-checklist)
 - [Resource reference](#resource-reference)
-  - [Authentication resource](#authentication-resource)
   - [Accounts](#accounts)
   - [Current user](#current-user)
   - [Documents](#documents)
@@ -73,13 +72,16 @@ pip install assinafy
 
 ## Authentication
 
-Prefer `api_key`; it is sent as the documented `X-Api-Key` header. `token`
-sends `Authorization: Bearer <token>` for legacy/user-token flows. If both are
-provided, the API key takes precedence.
+Integrations authenticate with credentials created beforehand: a workspace API
+key (created in the Assinafy app under *My Account → API*) or an OAuth 2.1 access
+token obtained through [`client.oauth()`](#oauth-for-marketplace-applications).
+The SDK does not log in users, manage passwords or two-factor methods, or create
+API keys. `api_key` is sent as the documented `X-Api-Key` header; `token` sends
+`Authorization: Bearer <token>`. If both are provided, the API key takes precedence.
 
 ```python
 client = AssinafyClient(api_key="k_xxx", account_id="acc_xxx")
-client = AssinafyClient(token="jwt_xxx", account_id="acc_xxx")
+client = AssinafyClient(token=oauth_tokens["access_token"], account_id="acc_xxx")
 ```
 
 The SDK withholds both credentials on routes whose published security is
@@ -92,26 +94,14 @@ endpoints:
 
 ```python
 public_client = AssinafyClient()
-session = public_client.authentication.login("user@example.com", "password")
 ```
 
-When the user has two-factor authentication enabled, `login()` returns an
-`mfa_token` instead of a session. Complete the login within 5 minutes with the
-code from the user's authenticator app, or one of their recovery codes:
-
-```python
-if "mfa_token" in session:
-    session = public_client.authentication.verify_mfa(session["mfa_token"], "123456")
-token = session["access_token"]
-```
-
-There are four ways to authenticate, and which one you want depends on whose
+There are three ways to authenticate, and which one you want depends on whose
 workspace you are acting on:
 
 | Mode | Sent as | Use it when |
 | --- | --- | --- |
 | API key | `X-Api-Key` | you automate **your own** workspace — recommended for back ends |
-| Access token | `Authorization: Bearer` | you hold a user session from `authentication.login()` |
 | Signer access code | `signer-access-code` query parameter | you drive the signer-facing endpoints |
 | OAuth 2.1 + PKCE | `Authorization: Bearer` | you build an app that **other people** connect to their own workspace — see [OAuth for marketplace applications](#oauth-for-marketplace-applications) |
 
@@ -133,10 +123,9 @@ constructor rejects a URL that embeds credentials (`https://user:pass@host/v1`,
 which would silently replace your API key or token with HTTP Basic auth) or
 that carries a query string or fragment (which would glue the request path into
 the wrong URL component). Plaintext `http://` is rejected for every non-loopback
-host — `login`, `verify_mfa`, `social_login`, `change_password`, `reset_password` and
-`create_api_key` send secrets in the request body even when the client carries
-no `api_key` or `token`, so the loopback interface is the only place plaintext
-is safe. Point local and mock servers at `localhost`/`127.0.0.1`.
+host, because API keys, bearer tokens, signer access codes and OAuth client
+secrets would otherwise travel unencrypted; the loopback interface is the only
+place plaintext is safe. Point local and mock servers at `localhost`/`127.0.0.1`.
 
 The client is a context manager and holds an HTTP connection pool; use `with`
 or call `close()` when you are finished.
@@ -188,7 +177,7 @@ missing side is inferred, and sending neither defaults both to `Email`.
 | --- | --- | --- |
 | `Email` *(default)* | A one-time code (OTP) by email, required before signing | Free |
 | `Whatsapp` | A one-time code (OTP) over WhatsApp | Verification free; notification pricing and availability depend on the plan: use an estimate |
-| `DigitalCertificate` | The signer signs with their **own ICP-Brasil certificate (A1/A3)** through the Web PKI browser extension, producing a qualified **PAdES** signature | Plan-priced certificate charge plus notification: use an estimate |
+| `DigitalCertificate` | The signer signs with their **own ICP-Brasil certificate (A1/A3)** through the Web PKI browser extension, producing a qualified **PAdES** signature | 0.45 credits per signer (in an envelope, per document signed) plus its notification: use an estimate |
 | `IdDocumentFaceMatchBasic` | Government ID photo, face match and liveness through a hosted verification session; requires the account feature and a valid CPF in `government_id` | Per-signer fee, plus its notification; use the cost estimate |
 
 Allowed pairings: `Email` → notify by `Email`; `Whatsapp` → notify by
@@ -357,8 +346,9 @@ determines how that signer can be verified and notified in stage 4.
 
 ### 2. Upload the document
 
-Uploads use the documented multipart shape and are limited locally to PDF files
-up to 25 MB (the API additionally caps documents at 2000 pages):
+Uploads use the documented multipart shape and are limited locally to PDF, Word
+(`.doc`, `.docx`) and OpenDocument text (`.odt`) files up to 25 MB; the API
+converts Word and ODT files to PDF and caps documents at 2000 pages:
 
 ```python
 document = client.documents.upload({"file_path": "./contract.pdf"})
@@ -742,7 +732,7 @@ uses `embed.exchange(token, parent_origin)` once, returning signer_access_code,
 signer_id, document_id, verification_method and embed_origins. Calling exchange
 before loading the iframe spends its token. A 409 consumes it too; expired or
 reused tokens return 410. Check the parent message origin against the registered
-origin. Embedded and WhatsApp-only signers have a null `signing_urls[].url` on staging. Email links open an invitation-request page, not the document itself. Embedded biometric and
+origin. Embedded and WhatsApp-only signers have a null `signing_urls[].url`. Email links open an invitation-request page, not the document itself. Embedded biometric and
 certificate verification are unsupported. For an envelope, a session on one
 pending document exposes that signer's remaining documents.
 
@@ -752,9 +742,6 @@ HTTPS without paths, credentials, query or fragment; HTTP is allowed for
 localhost/127.0.0.1. Removing the last origin prevents new embed sessions.
 
 ## Scheduled sends and document follow-up
-
-These operations are published by [staging](https://api.angry-pisco.stage.assinafy.com.br/v1/docs)
-before production. Select the staging `base_url` when using them.
 
 Schedule an assignment with its normal creation body plus `send_at`, or an
 envelope with its normal envelope body plus `send_at`:
@@ -787,13 +774,17 @@ Scheduling returns an unwrapped object:
 ```json
 {"resource": "scheduled_send", "id": "send-id", "type": "assignment",
  "document_ids": ["document-id"], "status": "pending",
- "send_at": "2026-12-01T12:00:00Z", "assignment_id": null, "envelope_id": null,
- "failure_reason": null, "created_at": "2026-11-24T12:00:00Z", "processed_at": null}
+ "send_at": "2026-12-01T12:00:00Z", "next_attempt_at": null, "assignment_id": null,
+ "envelope_id": null, "failure_reason": null, "created_at": "2026-11-24T12:00:00Z",
+ "processed_at": null}
 ```
 
 `type` is `assignment` or `envelope`; status is `pending`, `processing`, `sent`,
 `cancelled` or `failed`. Sent records contain their assignment/envelope ID;
 failed records contain a Portuguese `failure_reason`. `processed_at` is nullable.
+On a free plan whose daily signer email limit is full, a due send stays `pending`
+with `next_attempt_at` set (for up to 7 days after `send_at`), and `send()` answers
+429 `FreePlanEmailLimit` with `retry_after`.
 Listing returns `{data, meta}` with the same records, newest first, all statuses.
 All five methods require `documents:write` for OAuth, including listing.
 
@@ -884,8 +875,9 @@ Only supplied attributes change. In contract payloads, **`None` sends JSON null*
 it clears a term, resets `auto_renew` to false, and resets currency to BRL while a
 value exists. External references replace the whole list; `[]` or `None` clears
 it. A supplied `updated_at` rejects a stale write with HTTP 409. Re-read and let
-the application resolve the conflict. `ApiError.response_data` preserves the
-server's `errors` entries (`field`, `code`, `message`). Missing terms raise 404.
+the application resolve the conflict. `ApiError.errors` carries the server's
+field entries (`field`, `code`, `message`) and `ApiError.code` its refusal code
+(`ContractChanged`, `NoContractTerms`...). Missing terms raise 404.
 
 To record a signed amendment, upload a separate document and link it before
 requesting its signatures through the normal signing flow:
@@ -1242,28 +1234,6 @@ normally means a refresh loop.
 
 Every method below is covered above in context; this section is the flat index.
 
-### Authentication resource
-
-```python
-client.authentication.login("user@example.com", "password")
-client.authentication.social_login("google", "provider-token", True)
-client.authentication.link_social_login("google", "provider-token")
-client.authentication.verify_mfa("mfa-token-from-login", "123456")
-
-# Two-factor methods of the authenticated user.
-client.authentication.list_mfa_methods()
-enrollment = client.authentication.start_totp_enrollment("My phone")  # secret + otpauth URI
-client.authentication.confirm_totp_enrollment(enrollment["id"], "123456")  # recovery codes
-client.authentication.regenerate_recovery_codes(password="password")
-client.authentication.delete_mfa_method(enrollment["id"], code="123456")
-client.authentication.create_api_key("password")
-client.authentication.get_api_key()
-client.authentication.delete_api_key()
-client.authentication.change_password("user@example.com", "old", "new")
-client.authentication.request_password_reset("user@example.com")
-client.authentication.reset_password("user@example.com", "new", token="reset-token")
-```
-
 ### Accounts
 
 ```python
@@ -1351,14 +1321,18 @@ client.documents.list_tags(doc["id"])
 client.documents.replace_tags(doc["id"], [tag_id_a, tag_id_b])
 client.documents.append_tags(doc["id"], [tag_id_c])
 client.documents.detach_tag(doc["id"], tag_id)
+client.documents.cancel(doc["id"])  # stop signing, keep the document and history
 client.documents.delete(doc["id"])
 ```
 
 `list()` filters on `status`, `method`, `search`, `tags` (comma-separated IDs,
 matching documents that carry all of them), and `sort` (`name` or
 `updated_at`). `search()` is the compact counterpart, returning documents
-without the expanded `assignment`/`pages` fields. Deletion is only permitted
-while the document is in a deletable status.
+without the expanded `assignment`/`pages` fields. `cancel()` moves a document
+out for signature or awaiting identity review to `rejected_by_user`, notifying its
+signers, and keeps it; `409` `DocumentClosed` once everyone signed and `409`
+`EnvelopeOpen` for a document of an open envelope. Deletion is only permitted
+while the document is in a deletable status, and cancels an open one first.
 
 Document reads accept `expand="envelope"` or `expand="envelope_id"` (or a list
 of both); rename accepts `expand="assignment"`, `expand="pages"`, or both.
@@ -1824,6 +1798,10 @@ except ValidationError as err:      # rejected before the request was sent
     print("Validation failed")
 except ApiError as err:             # the API returned a non-2xx response
     print(f"API error {err.status_code}")
+    if err.code == "PlanRestricted":  # refusal code a client can act on
+        print("Offer the plan upgrade; do not retry")
+    for entry in err.errors:          # field errors on a 400
+        print(entry["field"], entry["code"])
     if err.status_code == 429:      # rate limited: wait Retry-After seconds
         print(err.retry_after, err.rate_limit_limit, err.rate_limit_remaining, err.rate_limit_reset)
 except NetworkError as err:         # no response arrived (DNS, TLS, timeout)
@@ -1913,8 +1891,7 @@ mutations are separate opt-ins and are cleaned/restored in `finally`.
 2. Run the development gates above, install release tooling with
    `python -m pip install build twine`, then run `python -m build` and
    `python -m twine check dist/*`.
-3. Push the GitLab source and verify that the branch and CI result reached the
-   GitHub mirror.
+3. Push the branch and verify that the CI result is green.
 4. Create and push an annotated `v<version>` tag matching `__version__`.
 5. Approve the protected `pypi` environment and verify Trusted Publishing
    provenance after release.

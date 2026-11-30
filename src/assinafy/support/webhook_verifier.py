@@ -10,6 +10,8 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from ..errors import ValidationError
+
 #: Default replay window, in seconds, for :meth:`WebhookVerifier.verify_delivery`.
 DEFAULT_TOLERANCE_SECONDS = 300
 
@@ -30,8 +32,10 @@ class WebhookVerifier:
     ``webhook-signature``
         One or more space-separated ``v1,<base64 signature>`` entries.
 
-    Construct the verifier with the endpoint's ``whsec_...`` secret (from
-    ``client.webhooks.get_endpoint_secret()``) and call :meth:`verify_delivery`
+    Construct the verifier with the endpoint's ``whsec_...`` secret — returned
+    when signing is enabled by ``create_endpoint()``/``update_endpoint()`` and
+    by ``rotate_endpoint_secret()``, or read with ``get_endpoint_secret()``
+    (refused to OAuth applications) — and call :meth:`verify_delivery`
     with the **raw** request body and the request headers::
 
         verifier = WebhookVerifier("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw")
@@ -45,7 +49,7 @@ class WebhookVerifier:
         {
           "id": 987,                # internal activity id
           "event": "document_ready",
-          "message": null,          # human-readable, may contain placeholders
+          "message": null,          # reserved; currently always null
           "payload": null,          # event-specific params (object|null)
           "origin": {"ip": "192.0.2.1", "user-agent": "example-agent/1.0"},
           "created_at": 1705312200, # unix seconds
@@ -88,7 +92,7 @@ class WebhookVerifier:
             or not math.isfinite(tolerance)
             or tolerance <= 0
         ):
-            raise ValueError("tolerance must be a finite positive number of seconds")
+            raise ValidationError("tolerance must be a finite positive number of seconds")
         if not self._webhook_secret:
             return False
         lowered = {str(name).lower(): value for name, value in headers.items()}
@@ -167,7 +171,8 @@ class WebhookVerifier:
     def get_event_subject(self, event: dict[str, Any] | None) -> dict[str, Any]:
         """Return the documented ``subject`` entity (who performed the action).
 
-        Includes a ``type`` key (``User``/``Signer``/``Account``/...).
+        Includes a ``type`` key (``User``/``Signer``/``Account``/``Document``/...;
+        ``ActivityEventSubscription`` on ``webhook_test``).
         """
         if not event or not isinstance(event, dict):
             return {}

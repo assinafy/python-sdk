@@ -124,7 +124,9 @@ class SignerResource(BaseResource):
         changed once email-verified for an in-flight document, and the same for
         ``whatsapp_phone_number``. Changes to an unverified channel invalidate
         its in-flight access links and codes; resend the signature request to
-        deliver new ones. Completed documents do not block updates.
+        deliver new ones. Certificated documents do not block updates, except a
+        document of an envelope while another of the signer's documents in it is
+        still in flight.
 
         Example request body (JSON)::
 
@@ -187,7 +189,7 @@ class SignerResource(BaseResource):
         target = email.lower()
         page = 1
         while True:
-            result = self.list({"search": email, "page": page, "per_page": 100}, account_id)
+            result = self.list({"search": email, "page": page, "per_page": 50}, account_id)
             for signer in result.get("data", []):
                 if not isinstance(signer, dict):
                     continue
@@ -421,7 +423,7 @@ class SignerResource(BaseResource):
         """``POST /signature?signer-access-code=...&type={signature|initial}&reuse=...``.
 
         Uploads the signer's signature (or initials) image. ``content`` is the
-        raw PNG or JPEG bytes; staging publishes both media types. Blank or invalid
+        raw PNG (``image/png``) or JPEG (``image/jpeg``) bytes. Blank or invalid
         images receive HTTP 400. Both image types are required for collect signing,
         even without an initials field. The image replaces that type for all this
         signer's documents; certification uses the image stored at that time.

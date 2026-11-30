@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from assinafy.errors import ValidationError
 from assinafy.support.webhook_verifier import WebhookVerifier
 
 
@@ -174,7 +175,7 @@ class TestVerifyDelivery:
 
     @pytest.mark.parametrize("tolerance", [0, -1, float("inf"), float("nan"), True])
     def test_rejects_invalid_tolerance(self, tolerance: float) -> None:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValidationError):
             WebhookVerifier(_SW_SECRET).verify_delivery(_SW_BODY, _SW_HEADERS, tolerance=tolerance)
 
     def test_rejects_future_timestamps_outside_tolerance(

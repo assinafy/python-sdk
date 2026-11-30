@@ -1,6 +1,5 @@
 from .accounts import AccountResource
 from .assignments import AssignmentResource
-from .authentication import AuthenticationResource
 from .contracts import ContractResource
 from .documents import DocumentResource
 from .embed import EmbedResource
@@ -18,7 +17,6 @@ from .webhooks import WebhookResource
 __all__ = [
     "AccountResource",
     "AssignmentResource",
-    "AuthenticationResource",
     "ContractResource",
     "DocumentResource",
     "EmbedResource",

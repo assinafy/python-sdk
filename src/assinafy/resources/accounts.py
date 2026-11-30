@@ -7,10 +7,17 @@ from urllib.parse import urlsplit
 
 from ..errors import ValidationError
 from ..types import NOTIFICATION_POLICY_CODES
-from ..utils import clean_params, load_file_source, stats_params, validate_boolean_preferences
+from ..utils import (
+    clean_params,
+    load_file_source,
+    normalize_expand,
+    stats_params,
+    validate_boolean_preferences,
+)
 from .base import BaseResource
 
 _NOTIFICATION_SENDERS = frozenset({"User", "Account"})
+_ACCOUNT_EXPANSIONS = frozenset({"signing_features"})
 
 
 class AccountResource(BaseResource):
@@ -64,7 +71,9 @@ class AccountResource(BaseResource):
             "Failed to create account", lambda: self._http.post("accounts", json=body)
         )
 
-    def get(self, account_id: str | None = None, *, expand: str | None = None) -> dict[str, Any]:
+    def get(
+        self, account_id: str | None = None, *, expand: str | builtins.list[str] | None = None
+    ) -> dict[str, Any]:
         """``GET /accounts/{account_id}`` — return one workspace.
 
         Returns the complete account payload documented on
@@ -86,12 +95,11 @@ class AccountResource(BaseResource):
              "is_delete_allowed": true, "limits": {"webhook_endpoints": 1},
              "created_at": "2026-06-03T03:54:16Z"}
         """
-        if expand is not None and expand != "signing_features":
-            raise ValidationError("expand must be signing_features")
+        params = clean_params({"expand": normalize_expand(expand, _ACCOUNT_EXPANSIONS)})
         acc_id = self._account_id(account_id)
         return self._call_dict(
             "Failed to fetch account",
-            lambda: self._http.get(f"accounts/{acc_id}", params=clean_params({"expand": expand})),
+            lambda: self._http.get(f"accounts/{acc_id}", params=params),
         )
 
     def usage(self, account_id: str | None = None) -> dict[str, Any]:
@@ -259,11 +267,12 @@ class AccountResource(BaseResource):
         """
         if not isinstance(body, dict):
             raise ValidationError("Account update must be a mapping")
-        if not body:
-            raise ValidationError("At least one account field is required")
         unknown = body.keys() - {"name", "notification_sender_type"}
         if unknown:
             raise ValidationError(f"Unknown account fields: {', '.join(sorted(unknown))}")
+        body = clean_params(body)
+        if not body:
+            raise ValidationError("At least one account field is required")
         if "name" in body:
             self._require_id(body["name"], "Account name")
         if "notification_sender_type" in body:

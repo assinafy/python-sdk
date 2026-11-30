@@ -166,3 +166,16 @@ class TestFieldResource:
         resource.list_types()
 
         assert http.last_url == "field-types"
+
+
+def test_create_and_update_omit_none_except_update_regex() -> None:
+    http = MockHttp()
+    resource = FieldResource(http, "acc")
+    resource.create({"type": "text", "name": "CPF", "regex": None, "is_required": None})
+    assert http.last_kwargs["json"] == {"type": "text", "name": "CPF"}
+    resource.update("field-1", {"name": None, "is_active": False, "regex": None})
+    assert http.last_kwargs["json"] == {"is_active": False, "regex": None}
+    with pytest.raises(ValidationError, match="Unknown field attributes"):
+        resource.create({"type": "text", "name": "x", "nmae": None})
+    with pytest.raises(ValidationError, match="Unknown field attributes"):
+        resource.update("field-1", {"is_active": True, "nmae": None})

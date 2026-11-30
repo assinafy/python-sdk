@@ -513,3 +513,38 @@ def test_one_signer_cannot_have_conflicting_capacities() -> None:
 def test_blank_signer_ids_are_rejected(signer: object) -> None:
     with pytest.raises(ValidationError):
         build_assignment_payload({"signers": [signer]})
+
+
+@pytest.mark.parametrize("entries", [None, []])
+def test_collect_estimate_requires_entries(entries: object) -> None:
+    resource = AssignmentResource(httpx.Client(base_url="https://example.test/v1/"), "acc")
+    payload: dict[str, object] = {"method": "collect", "signers": [{}]}
+    if entries is not None:
+        payload["entries"] = entries
+    with pytest.raises(ValidationError, match="entry"):
+        resource.estimate_cost("doc-1", payload)
+
+
+@pytest.mark.parametrize(
+    "signer",
+    [
+        {"id": "a", "notification_methods": ["Whatsapp"]},
+        {"id": "a", "embedded": True, "notification_methods": ["Whatsapp"]},
+        {"id": "a", "verification_method": "IdDocumentFaceMatchBasic"},
+        {"id": "a", "verification_method": "DigitalCertificate", "notification_methods": ["Email"]},
+    ],
+)
+def test_one_sided_signer_methods_are_sent_unchanged(signer: dict[str, object]) -> None:
+    assert build_assignment_payload({"signers": [signer]})["signers"] == [signer]
+
+
+def test_certificate_signer_without_steps_must_be_alone() -> None:
+    signers = [{"id": "a", "verification_method": "DigitalCertificate"}, {"id": "b"}]
+    with pytest.raises(ValidationError, match="alone"):
+        build_assignment_payload({"signers": signers})
+
+
+@pytest.mark.parametrize("receivers", ["c", [1], [" "], [""]])
+def test_rejects_invalid_copy_receivers(receivers: object) -> None:
+    with pytest.raises(ValidationError, match="copy_receivers"):
+        build_assignment_payload({"signers": ["a"], "copy_receivers": receivers})

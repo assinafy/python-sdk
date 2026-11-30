@@ -12,13 +12,14 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
 from ..errors import ApiError, ValidationError
-from ..types import Logger, OAuthScope, OAuthTokenTypeHint
+from ..types import OAUTH_TOKEN_TYPE_HINTS, Logger, OAuthScope, OAuthTokenTypeHint
 from .base import BaseResource
 
 #: Authorization server that owns the browser-facing consent page.
@@ -32,8 +33,6 @@ PROTECTED_RESOURCE_METADATA_PATH = ".well-known/oauth-protected-resource"
 
 #: The only code-challenge method the authorization server accepts.
 CODE_CHALLENGE_METHOD = "S256"
-
-_TOKEN_TYPE_HINTS = frozenset({"access_token", "refresh_token"})
 
 # RFC 7636 code-verifier grammar: 43-128 characters from the unreserved set.
 _VERIFIER_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
@@ -199,7 +198,6 @@ class OAuthResource(BaseResource):
         requested = _validate_scopes(scopes)
 
         verifier = self.create_code_verifier() if code_verifier is None else code_verifier
-        _assert_code_verifier(verifier)
         challenge = self.code_challenge(verifier)
 
         resolved_issuer = _https_origin(
@@ -252,8 +250,8 @@ class OAuthResource(BaseResource):
 
     def handle_callback(
         self,
-        query: dict[str, Any],
-        transaction: dict[str, Any],
+        query: Mapping[str, Any],
+        transaction: Mapping[str, Any],
     ) -> str:
         """Validate the browser's return to your redirect URI and return the code.
 
@@ -292,7 +290,7 @@ class OAuthResource(BaseResource):
                 ``invalid_scope``, ``invalid_request``,
                 ``unsupported_response_type``, ``invalid_target``).
         """
-        if not isinstance(query, dict) or not isinstance(transaction, dict):
+        if not isinstance(query, Mapping) or not isinstance(transaction, Mapping):
             raise ValidationError("OAuth callback query and transaction must be mappings")
 
         expected_state = _string_option(transaction, "state")
@@ -332,7 +330,7 @@ class OAuthResource(BaseResource):
     # Token endpoints
     # ------------------------------------------------------------------
 
-    def exchange_code(self, code: str, transaction: dict[str, Any]) -> dict[str, Any]:
+    def exchange_code(self, code: str, transaction: Mapping[str, Any]) -> dict[str, Any]:
         """``POST /oauth/token`` with ``grant_type=authorization_code``.
 
         Server-side only, and only once: the code is single-use and expires 60
@@ -377,7 +375,7 @@ class OAuthResource(BaseResource):
                 ``invalid_client``, ``invalid_target``.
         """
         self._require_id(code, "Authorization code")
-        if not isinstance(transaction, dict):
+        if not isinstance(transaction, Mapping):
             raise ValidationError("OAuth transaction must be a mapping")
         verifier = _string_option(transaction, "code_verifier")
         if verifier is None:
@@ -539,7 +537,7 @@ class OAuthResource(BaseResource):
         """
         self._require_id(token, "Token")
         if token_type_hint is not None and (
-            not isinstance(token_type_hint, str) or token_type_hint not in _TOKEN_TYPE_HINTS
+            not isinstance(token_type_hint, str) or token_type_hint not in OAUTH_TOKEN_TYPE_HINTS
         ):
             raise ValidationError(
                 'token_type_hint must be "access_token" or "refresh_token"',
@@ -612,7 +610,8 @@ class OAuthResource(BaseResource):
              "authorization_servers": ["https://auth.assinafy.com.br"],
              "scopes_supported": ["documents:read", "documents:write",
                                   "templates:read", "templates:write",
-                                  "account:read", "openid", "profile", "email"],
+                                  "account:read", "webhooks:write", "openid",
+                                  "profile", "email"],
              "bearer_methods_supported": ["header"]}
 
         ``scopes_supported`` deliberately omits ``offline_access``: asking for a
@@ -645,8 +644,8 @@ class OAuthResource(BaseResource):
              "jwks_uri": "https://auth.assinafy.com.br/.well-known/jwks.json",
              "scopes_supported": ["documents:read", "documents:write",
                                   "templates:read", "templates:write",
-                                  "account:read", "openid", "profile", "email",
-                                  "offline_access"],
+                                  "account:read", "webhooks:write", "openid",
+                                  "profile", "email", "offline_access"],
              "response_types_supported": ["code"],
              "grant_types_supported": ["authorization_code", "refresh_token"],
              "code_challenge_methods_supported": ["S256"],
@@ -720,7 +719,7 @@ def _b64url(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def _string_option(source: dict[str, Any], key: str) -> str | None:
+def _string_option(source: Mapping[str, Any], key: str) -> str | None:
     """Read a non-blank string from an untrusted mapping, else ``None``."""
     value = source.get(key)
     return value if isinstance(value, str) and value.strip() else None

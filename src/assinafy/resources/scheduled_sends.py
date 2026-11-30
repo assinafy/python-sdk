@@ -10,15 +10,15 @@ from .envelopes import build_envelope_payload
 
 
 class ScheduledSendResource(BaseResource):
-    """Schedule assignments and envelopes; available on staging before production.
+    """Schedule assignments and envelopes to be sent later.
 
     Every operation needs documents:write for OAuth, including listing. Objects
     returned by create_assignment/create_envelope/cancel/send have this shape::
 
         {"resource": "scheduled_send", "id": "send-id", "type": "assignment",
          "document_ids": ["document-id"], "status": "pending",
-         "send_at": "2026-12-01T12:00:00Z", "assignment_id": null,
-         "envelope_id": null, "failure_reason": null,
+         "send_at": "2026-12-01T12:00:00Z", "next_attempt_at": null,
+         "assignment_id": null, "envelope_id": null, "failure_reason": null,
          "created_at": "2026-11-24T12:00:00Z", "processed_at": null}
 
     type is assignment/envelope. status is pending/processing/sent/cancelled/failed.
@@ -32,6 +32,11 @@ class ScheduledSendResource(BaseResource):
     Scheduling sends/charges nothing and does not reserve documents or credits.
     A document may belong to only one pending/processing send. Background failure
     emails that member, or active owners if the member left. No automatic retries.
+    On a free plan whose daily signer email limit has no room when the send is
+    due, it stays ``pending`` with ``next_attempt_at`` set to when it is tried
+    again (``send_at`` is unchanged), for up to 7 days after ``send_at``, after
+    which it fails. Free workspaces schedule assignments for at most three
+    signers (``403`` ``FreePlanSignerLimit``).
     """
 
     def create_assignment(self, document_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -120,8 +125,12 @@ class ScheduledSendResource(BaseResource):
         creation does. Returns the class's scheduled-send object with status=sent
         and assignment_id/envelope_id. Other statuses return 409. A creation
         refusal leaves the send pending, without email or charges; cancel it to
-        prevent its later execution. A lost response is ambiguous; list before
-        deciding what to do. This method never retries automatically.
+        prevent its later execution. On a free plan whose daily signer email
+        limit has no room, the API answers ``429`` with ``ApiError.code``
+        ``FreePlanEmailLimit`` and ``ApiError.retry_after`` seconds until it has;
+        nothing is charged and the send stays pending. A lost response is
+        ambiguous; list before deciding what to do. This method never retries
+        automatically.
         """
         path = self._path(scheduled_send_id, account_id)
         return self._call_dict(

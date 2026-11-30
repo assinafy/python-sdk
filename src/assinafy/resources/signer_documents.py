@@ -46,8 +46,6 @@ class SignerDocumentResource(BaseResource):
         ``notification_method`` and nullable ``resends_left``. These status/copy
         keys also accompany open-code reads. Other signer operations return
         410 for a closed code; :meth:`request_certified_copy` remains available.
-        The assignment contains their own items and omits ``signers``,
-        ``signing_urls``, ``copy_receivers`` and ``summary``.
 
         Request body: none.
 
@@ -58,7 +56,8 @@ class SignerDocumentResource(BaseResource):
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
-             "assignment": {"id": "assignment-id", "document_id": "document-id",
+             "assignment": {"resource": "assignment", "id": "assignment-id",
+                            "document_id": "document-id",
                             "created_at": "2026-06-03T03:54:16Z",
                             "sender_email": "sender@example.com", "method": "virtual",
                             "expires_at": null, "message": null, "items": []},
@@ -67,6 +66,9 @@ class SignerDocumentResource(BaseResource):
                                 "whatsapp_phone_number": null, "government_id": null,
                                 "has_accepted_terms": true, "verification_method": "Email",
                                 "notification_methods": ["Email"], "completed": false},
+             "is_signer_access_closed": false,
+             "certified_copy": {"available": false, "notification_method": null,
+                                "resends_left": null},
              "verification_code": null, "verification_url": null, "pages": [],
              "created_at": "2026-06-03T03:54:16Z",
              "updated_at": "2026-06-03T03:54:17Z"}
@@ -161,8 +163,10 @@ class SignerDocumentResource(BaseResource):
         cleaned = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
         if "signer-access-code" in cleaned:
             raise ValidationError("Pass signer_access_code separately from params")
+        if cleaned.get("envelope_id") is not None:
+            self._path_id(cleaned["envelope_id"], "Envelope ID")
         if access_code is not None:
-            cleaned["signer-access-code"] = access_code
+            cleaned = self._signer_query(access_code, **cleaned)
         return self._call_list(
             "Failed to list signer documents",
             lambda: self._http.get(f"signers/{sid}/documents", params=cleaned),

@@ -11,7 +11,6 @@ from .client import AssinafyClient
 from .errors import ApiError, AssinafyError, NetworkError, ValidationError
 from .resources.accounts import AccountResource
 from .resources.assignments import AssignmentResource
-from .resources.authentication import AuthenticationResource
 from .resources.contracts import ContractResource
 from .resources.documents import DocumentResource
 from .resources.embed import EmbedResource
@@ -53,7 +52,6 @@ __all__ = [
     "AssignmentResource",
     "AssinafyClient",
     "AssinafyError",
-    "AuthenticationResource",
     "ContractRelationType",
     "ContractResource",
     "ContractStatus",

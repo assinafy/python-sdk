@@ -278,6 +278,7 @@ def test_invalid_arguments_fail_before_io(args: tuple[str, tuple[Any, ...]]) -> 
         ("delete", ()),
         ("cancel", ()),
         ("resend_notification", ("signer",)),
+        ("estimate_resend_cost", ("signer",)),
         ("add_document", ({"id": "doc", "signer_ids": ["signer"]},)),
         ("remove_document", ("doc",)),
         ("activities", ()),
@@ -390,4 +391,70 @@ def test_idempotency_header_rejects_invalid_values(key: Any) -> None:
     with client_for({}, requests) as http:
         with pytest.raises(ValidationError, match="idempotency_key"):
             EnvelopeResource(http, "account").create(payload(), idempotency_key=key)
+    assert requests == []
+
+
+def test_collect_page_without_fields_is_forwarded_like_an_assignment() -> None:
+    import json
+
+    field = {
+        "signer_id": "signer",
+        "field_id": "field",
+        "display_settings": {"left": 1, "top": 1, "width": 10, "height": 10, "fontSize": 9},
+    }
+    body = payload()
+    body["documents"][0].update(
+        method="collect",
+        entries=[{"page_id": "p1", "fields": [field]}, {"page_id": "p2", "fields": []}],
+    )
+    requests: list[httpx.Request] = []
+    with client_for({"id": "env"}, requests) as http:
+        EnvelopeResource(http, "account").create(body)
+    assert json.loads(requests[0].content) == body
+
+
+def test_add_document_sends_entry_unchanged() -> None:
+    import json
+
+    entry = {
+        "id": "doc-2",
+        "signer_ids": ["signer"],
+        "method": "virtual",
+        "expires_at": "2026-12-31",
+        "copy_receiver_ids": ["signer"],
+        "max_total_credits": 0,
+    }
+    requests: list[httpx.Request] = []
+    with client_for({"id": "env"}, requests) as http:
+        EnvelopeResource(http, "account").add_document("env", entry)
+    assert requests[0].url.path == "/v1/accounts/account/envelopes/env/documents"
+    assert json.loads(requests[0].content) == entry
+
+
+@pytest.mark.parametrize(
+    ("operation", "args", "match"),
+    [
+        (
+            "create",
+            ({**payload(), "signers": [{"id": "signer", "sign_as": "Witness"}]},),
+            "sign_as",
+        ),
+        ("update", ("env", {"max_total_credits": 1}), "max_total_credits"),
+        ("update", ("env", {"name": None}), "name"),
+        (
+            "add_document",
+            ("env", {"id": "d", "signer_ids": ["s"], "copy_receiver_ids": "s"}),
+            "copy_receiver_ids",
+        ),
+        ("resend_notification", ("env", " "), "signer_id"),
+        ("estimate_resend_cost", ("env", None), "signer_id"),
+    ],
+)
+def test_envelope_refusals_happen_before_io(
+    operation: str, args: tuple[Any, ...], match: str
+) -> None:
+    requests: list[httpx.Request] = []
+    with client_for({}, requests) as http:
+        with pytest.raises(ValidationError, match=match):
+            getattr(EnvelopeResource(http, "account"), operation)(*args)
     assert requests == []

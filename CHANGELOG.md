@@ -2,6 +2,50 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.4.0] - 2026-11-30
+
+### Added
+
+- `documents.cancel()` cancels a document out for signature or awaiting identity
+  review while keeping it, its files and its history.
+- `ApiError.code` and `ApiError.errors` expose the refusal code and per-field
+  errors of the API's error envelope.
+- Document uploads accept Word (`.doc`, `.docx`) and OpenDocument text (`.odt`)
+  files, sent with their own media type for conversion to PDF.
+- `WebhookEventType` includes `signature_reminder_sent`,
+  `signature_request_delivery_failed`, `document_expiring` and `document_expired`.
+- Scheduled-send objects document `next_attempt_at`, and `send()` documents the
+  free-plan `FreePlanEmailLimit` refusal.
+
+### Fixed
+
+- Collect assignment estimates require `entries`, and envelope collect pages may
+  hold no fields, as on an assignment.
+- RFC 3339 timestamps with fractions of any length validate on Python 3.10.
+- A signer access code can download only the `original` artifact and cannot
+  request signed page renders; both are refused before the request.
+- Linked contract instruments accept only the terms their relation may change.
+- OAuth callbacks accept any mapping, including read-only framework query objects.
+- Account updates, field definitions and signer-document listings omit `None`
+  values and validate `envelope_id` consistently; tag-name length is measured
+  after whitespace is collapsed, and blank copy receivers are refused.
+- `ValidationError` is also a `ValueError`, and webhook tolerance errors use it.
+
+### Removed
+
+- The `client.authentication` resource (`AuthenticationResource`): login, social
+  login, password reset and change, two-factor management and API-key
+  management. Integrations authenticate with an API key created in the Assinafy
+  app or an OAuth 2.1 access token from `client.oauth()`; accessing
+  `client.authentication` now raises `AttributeError`.
+
+### Changed
+
+- Scheduled sends, signer capacities, notification history, watchers and envelope
+  reminder estimates are documented as generally available.
+- Envelope and assignment docstrings carry literal request and response examples,
+  method pairing rules and the documented refusal codes.
+
 ## [2.3.0] - 2026-11-24
 
 ### Added

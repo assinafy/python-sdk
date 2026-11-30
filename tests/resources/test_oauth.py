@@ -178,6 +178,15 @@ class TestHandleCallback:
 
         assert code == "auth-code"
 
+    def test_accepts_read_only_framework_mappings(self) -> None:
+        from types import MappingProxyType
+
+        oauth = _oauth()
+        start = oauth.start_authorization(CALLBACK, ["documents:read"])
+        query = MappingProxyType({"code": "c", "state": start["state"], "iss": DEFAULT_ISSUER})
+
+        assert oauth.handle_callback(query, MappingProxyType(start)) == "c"
+
     def test_tolerates_a_trailing_slash_on_the_returned_issuer(self) -> None:
         oauth = _oauth()
         start = oauth.start_authorization(CALLBACK, ["documents:read"])

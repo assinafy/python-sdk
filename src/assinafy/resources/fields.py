@@ -48,6 +48,7 @@ class FieldResource(BaseResource):
         unknown = payload.keys() - _CREATE_FIELDS
         if unknown:
             raise ValidationError(f"Unknown field attributes: {', '.join(sorted(unknown))}")
+        payload = clean_params(payload)
         self._require_id(payload.get("type"), "type")
         self._require_id(payload.get("name"), "name")
         if payload.get("regex") is not None and not isinstance(payload["regex"], str):
@@ -59,7 +60,7 @@ class FieldResource(BaseResource):
             "Failed to create field definition",
             lambda: self._http.post(
                 f"accounts/{acc_id}/fields",
-                json=clean_params(payload),
+                json=payload,
             ),
         )
 
@@ -121,14 +122,16 @@ class FieldResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}/fields/{field_id}`` — update a field.
 
-        ``regex`` is a delimited pattern such as ``"/^[0-9]+$/"``.
-        Passing ``{"regex": None}`` is preserved and clears the field's regex,
-        matching :meth:`~assinafy.resources.tags.TagResource.update`'s handling
-        of ``color: None``.
+        Accepts ``name``, ``regex`` and ``is_active`` (whether the field is
+        offered for new placements). ``regex`` is a delimited pattern such as
+        ``"/^[0-9]+$/"``. Passing ``{"regex": None}`` is preserved and clears
+        the field's regex, matching
+        :meth:`~assinafy.resources.tags.TagResource.update`'s handling of
+        ``color: None``; other ``None`` values are omitted.
 
         Example request body (JSON)::
 
-            {"name": "CPF updated"}    # or {"regex": null} to clear the regex
+            {"name": "CPF updated", "is_active": false}    # or {"regex": null}
 
         Returns the updated field-definition object (``data`` envelope unwrapped).
 
@@ -146,18 +149,18 @@ class FieldResource(BaseResource):
         unknown = payload.keys() - _UPDATE_FIELDS
         if unknown:
             raise ValidationError(f"Unknown field attributes: {', '.join(sorted(unknown))}")
+        payload = {k: v for k, v in payload.items() if k == "regex" or v is not None}
         if "name" in payload:
             self._require_id(payload["name"], "name")
         if payload.get("regex") is not None and not isinstance(payload["regex"], str):
             raise ValidationError("regex must be a string or None")
         if "is_active" in payload and not isinstance(payload["is_active"], bool):
             raise ValidationError("is_active must be boolean")
-        body = {k: v for k, v in payload.items() if k == "regex" or v is not None}
-        if not body:
+        if not payload:
             raise ValidationError("At least one field attribute is required")
         return self._call_dict(
             "Failed to update field definition",
-            lambda: self._http.put(f"accounts/{acc_id}/fields/{fid}", json=body),
+            lambda: self._http.put(f"accounts/{acc_id}/fields/{fid}", json=payload),
         )
 
     def delete(self, field_id: str, account_id: str | None = None) -> None:
@@ -187,9 +190,9 @@ class FieldResource(BaseResource):
         required and is the only credential sent — never the client's API key
         or bearer token; a missing or blank code raises
         :class:`~assinafy.errors.ValidationError` before any request. The
-        operation prose describes this signer-flow use, although the published
-        ``security`` lists only the workspace credentials; use
-        :meth:`validate_as_workspace` for that. ``value`` is required by the
+        operation accepts a signer access code or workspace credentials; this
+        method selects the signer code and :meth:`validate_as_workspace` the
+        workspace credentials. ``value`` is required by the
         published schema and may be of any JSON type, including ``None``
         (sent as JSON null). The field definition decides whether it is valid.
 

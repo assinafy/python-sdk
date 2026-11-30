@@ -28,6 +28,14 @@ class ApiError(AssinafyError):
     Attributes:
         status_code: HTTP status code (or the documented envelope ``status``).
         response_data: Parsed JSON body, when available.
+        code: The refusal ``code`` a client can act on (``PlanRestricted``,
+            ``InsufficientScope``, ``DocumentNotReady``, ``DocumentClosed``,
+            ``TagInUse``, ``SignerDataUnconfirmed``, ``ContractChanged``...), or
+            ``None`` when the body carries only ``message``.
+        errors: Per-field entries of a field ``400``, each
+            ``{"field": "full_name", "code": "Required", "message": "..."}``
+            (``code`` is ``Required``, ``UnknownField`` or ``Invalid``; contract
+            endpoints have their own); empty otherwise.
         rate_limit_limit: ``X-Rate-Limit-Limit`` — requests allowed in the
             current window, or ``None`` when the header is absent.
         rate_limit_remaining: ``X-Rate-Limit-Remaining`` — requests left in the
@@ -44,6 +52,8 @@ class ApiError(AssinafyError):
         except ApiError as err:
             if err.status_code == 429 and err.retry_after is not None:
                 time.sleep(err.retry_after)
+            elif err.code == "PlanRestricted":
+                offer_upgrade()
     """
 
     def __init__(
@@ -57,6 +67,15 @@ class ApiError(AssinafyError):
         super().__init__(message, {"status_code": status_code, "response_data": response_data})
         self.status_code = status_code
         self.response_data = response_data
+        body = response_data if isinstance(response_data, dict) else {}
+        code = body.get("code")
+        self.code: str | None = code if isinstance(code, str) and code else None
+        errors = body.get("errors")
+        self.errors: list[dict[str, Any]] = (
+            [entry for entry in errors if isinstance(entry, dict)]
+            if isinstance(errors, list)
+            else []
+        )
         self.rate_limit_limit = _int_header(headers, "x-rate-limit-limit")
         self.rate_limit_remaining = _int_header(headers, "x-rate-limit-remaining")
         self.rate_limit_reset = _int_header(headers, "x-rate-limit-reset")
@@ -100,8 +119,12 @@ def _int_header(headers: Mapping[str, str] | None, name: str) -> int | None:
         return None
 
 
-class ValidationError(AssinafyError):
-    """Raised for client-side validation failures before a request is sent."""
+class ValidationError(AssinafyError, ValueError):
+    """Raised for client-side validation failures before a request is sent.
+
+    Also a :class:`ValueError`, so code written against plain argument errors
+    keeps working.
+    """
 
     def __init__(
         self,

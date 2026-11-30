@@ -68,6 +68,36 @@ class TestToSdkError:
         assert isinstance(result, ApiError)
         assert result.status_code == 404
 
+    def test_http_status_error_exposes_refusal_code_and_field_errors(self) -> None:
+        request = httpx.Request("PUT", "https://example.test")
+        body = {
+            "status": 400,
+            "message": "Full Name cannot be blank.",
+            "data": None,
+            "code": "SignerDataUnconfirmed",
+            "errors": [
+                {"field": "full_name", "code": "Required", "message": "Full Name cannot be blank."},
+                "ignored",
+            ],
+        }
+        response = httpx.Response(400, request=request, json=body)
+        result = to_sdk_error(
+            httpx.HTTPStatusError("400", request=request, response=response), "confirm"
+        )
+        assert isinstance(result, ApiError)
+        assert result.code == "SignerDataUnconfirmed"
+        assert result.errors == [
+            {"field": "full_name", "code": "Required", "message": "Full Name cannot be blank."}
+        ]
+
+    @pytest.mark.parametrize(
+        "body", [None, [], {"message": "x"}, {"code": "", "errors": {}}, {"code": 7}]
+    )
+    def test_api_error_code_and_errors_default_when_absent(self, body: object) -> None:
+        error = ApiError.from_response(400, body)
+        assert error.code is None
+        assert error.errors == []
+
     def test_http_status_error_uses_error_or_fallback_message(self) -> None:
         request = httpx.Request("GET", "https://example.test")
         for body, expected in [({"error": "Denied"}, "Denied"), ([], "API request failed")]:
@@ -162,3 +192,18 @@ def test_numeric_validation_does_not_depend_on_decimal_float_traps() -> None:
         context.traps[FloatOperation] = True
         validate_credit_ceiling(0.45)
         validate_expiration(1924991940.5)
+
+
+def test_validation_error_is_also_a_value_error() -> None:
+    assert issubclass(ValidationError, ValueError)
+    assert issubclass(ValidationError, AssinafyError)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["2026-01-01T12:00:00.5Z", "2026-01-01T12:00:00.1234567+03:00", "2026-01-01t12:00:00.12z"],
+)
+def test_datetime_accepts_any_fraction_length_on_every_python(value: str) -> None:
+    from assinafy.utils import validate_datetime
+
+    validate_datetime(value, "updated_at")
