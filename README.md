@@ -14,7 +14,7 @@ pip install assinafy
 
 ## Cliente e autenticação
 
-Use uma chave de API para o seu workspace, um token para uma sessão de usuário ou OAuth para acessar o workspace conectado por outra pessoa.
+Use uma chave de API já criada no app Assinafy para o seu workspace, ou um token de acesso OAuth 2.1 para acessar o workspace conectado por outra pessoa.
 
 ```python
 import os
@@ -184,7 +184,7 @@ Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Lista
 
 Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 
-Veja [todos os recursos e payloads](README.en.md#resource-reference), incluindo uso do workspace, políticas de notificação, preferências push, cópias certificadas e rotação de webhook com sobreposição de 24 horas. Cada método público documenta verbo, rota, corpo e resposta. Recursos disponíveis em `AssinafyClient`: `accounts`, `assignments`, `authentication`, `contracts`, `documents`, `embed`, `envelopes`, `fields`, `scheduled_sends`, `signer_documents`, `signers`, `tags`, `templates`, `users`, `webhooks` e a fábrica `oauth()`.
+Veja [todos os recursos e payloads](README.en.md#resource-reference), incluindo uso do workspace, políticas de notificação, preferências push, cópias certificadas e rotação de webhook com sobreposição de 24 horas. Cada método público documenta verbo, rota, corpo e resposta. Recursos disponíveis em `AssinafyClient`: `accounts`, `assignments`, `contracts`, `documents`, `embed`, `envelopes`, `fields`, `scheduled_sends`, `signer_documents`, `signers`, `tags`, `templates`, `users`, `webhooks` e a fábrica `oauth()`.
 
 ## Desenvolvimento
 

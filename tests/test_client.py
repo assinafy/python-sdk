@@ -119,6 +119,11 @@ class TestAssinafyClient:
         client._http._transport = httpx.MockTransport(handler)
         http = client.get_http_client()
         public_routes = [
+            ("POST", "login"),
+            ("PUT", "authentication/request-password-reset"),
+            ("PUT", "authentication/reset-password"),
+            ("POST", "authentication/mfa/verify"),
+            ("POST", "authentication/social-login"),
             ("GET", "documents/hash/verify"),
             ("GET", "public/documents/doc"),
             ("PUT", "public/documents/doc/send-token"),
@@ -260,8 +265,9 @@ class TestAssinafyClient:
     def test_rejects_plaintext_http_base_url_for_non_loopback_hosts(
         self, credentials: dict[str, str]
     ) -> None:
-        """A credential-free client still POSTs passwords to /login, so plaintext
-        http off the loopback interface is refused whether or not api_key is set."""
+        """A credential-free client still sends signer access codes and OAuth client
+        secrets, so plaintext http off the loopback interface is refused whether or not
+        api_key is set."""
         with pytest.raises(ValidationError, match="must use https"):
             AssinafyClient(
                 account_id="acc", base_url="http://api.assinafy.com.br/v1", **credentials

@@ -41,12 +41,19 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("GET", "sign/theme"),
         ("GET", "signers/self"),
         ("GET", "signers/identity-verification"),
+        # Published as credential-free; the SDK has no methods for them, but raw
+        # requests through get_http_client() must not carry workspace credentials.
+        ("POST", "authentication/mfa/verify"),
+        ("POST", "authentication/social-login"),
+        ("POST", "login"),
         ("POST", "oauth/revoke"),
         ("POST", "oauth/token"),
         ("POST", "signature"),
         ("POST", "sign/certified-copy"),
         ("POST", "signers/identity-verification"),
         ("POST", "verify"),
+        ("PUT", "authentication/request-password-reset"),
+        ("PUT", "authentication/reset-password"),
         ("PUT", "signers/accept-terms"),
         ("PUT", "signers/documents/decline-multiple"),
         ("PUT", "signers/documents/sign-multiple"),
@@ -148,8 +155,8 @@ class AssinafyClient:
         if parsed_base_url.scheme == "http" and not _is_loopback_host(parsed_base_url.host):
             raise ValidationError(
                 "base_url must use https; plaintext http is allowed only for loopback hosts, "
-                "because login, password and API-key calls send secrets in the request body "
-                "even when no api_key or token is configured"
+                "because signer access codes and OAuth client secrets are sent even when no "
+                "api_key or token is configured"
             )
         self._base_path = parsed_base_url.path.rstrip("/")
         self._base_origin = (parsed_base_url.scheme, parsed_base_url.host, parsed_base_url.port)

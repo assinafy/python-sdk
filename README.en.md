@@ -75,8 +75,7 @@ pip install assinafy
 Integrations authenticate with credentials created beforehand: a workspace API
 key (created in the Assinafy app under *My Account → API*) or an OAuth 2.1 access
 token obtained through [`client.oauth()`](#oauth-for-marketplace-applications).
-The SDK does not log in users, manage passwords or two-factor methods, or create
-API keys. `api_key` is sent as the documented `X-Api-Key` header; `token` sends
+`api_key` is sent as the documented `X-Api-Key` header; `token` sends
 `Authorization: Bearer <token>`. If both are provided, the API key takes precedence.
 
 ```python
@@ -301,7 +300,7 @@ Images are `document_front`, `document_back`, `document_pdf` and `face`, availab
 only during InReview; they return raw JPEG/PNG/PDF bytes with no caching and HTTP
 404 once decided. Keep evidence out of caches and logs. OAuth apps may read the
 summary with `documents:read`; image downloads and review decisions require
-workspace API-key/user-session credentials and return 403 to OAuth apps.
+workspace API-key credentials and return 403 to OAuth apps.
 
 Decisions are `Approved` or `Rejected`; `note` is optional, at most 2000 characters,
 recorded in activity and sent to the provider, never shown to the signer.
@@ -1879,7 +1878,7 @@ successfully returned resource ID is captured and its cleanup is attempted in a
 `finally` block. Cleanup retries only explicit HTTP 429 responses, with up to
 three waits of `Retry-After` seconds (20 by default, at most 60); other failures are reported. Webhook mutation is skipped unless an explicit test endpoint is
 supplied; when enabled, the oldest endpoint's prior configuration is restored.
-Endpoint listing and two-factor listing are read-only steps.
+Endpoint listing is a read-only step.
 The notification opt-in sends real sandbox emails and may consume sandbox
 credits; omit it for CRUD-only smoke tests. Account and user-preference
 mutations are separate opt-ins and are cleaned/restored in `finally`.
