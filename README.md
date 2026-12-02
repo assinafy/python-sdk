@@ -32,7 +32,7 @@ client = AssinafyClient(
 | Código do signatário | `signer-access-code` na query | ações da pessoa que assina |
 | OAuth 2.1 + PKCE | `Authorization: Bearer` | aplicativos de marketplace |
 
-O cliente remove credenciais de workspace das rotas públicas e de signatário; no OAuth userinfo, remove a chave de API e mantém o bearer explícito. Use `https://sandbox.assinafy.com.br/v1` ou `https://api.angry-pisco.stage.assinafy.com.br/v1` em `base_url` para sandbox ou staging. URLs não loopback devem usar HTTPS. O cliente compartilha um pool de conexões; use `with` ou chame `close()`.
+O cliente remove credenciais de workspace das rotas públicas e de signatário; no OAuth userinfo, remove a chave de API e mantém o bearer explícito. URLs não loopback devem usar HTTPS. O cliente compartilha um pool de conexões; use `with` ou chame `close()`.
 
 ## Fluxo completo de assinatura
 

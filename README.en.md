@@ -85,7 +85,7 @@ client = AssinafyClient(token=oauth_tokens["access_token"], account_id="acc_xxx"
 
 The SDK withholds both credentials on routes whose published security is
 public or signer-access-code-only, so an API key is never sent to an endpoint
-that does not expect one. Every outbound production and sandbox request uses
+that does not expect one. Every outbound request uses
 `User-Agent: Assinafy-Python-SDK/v<package-version>`.
 
 Unauthenticated clients are allowed, for public and signer-access-code
@@ -116,8 +116,7 @@ workspace you are acting on:
 | `timeout` | float | `30.0` | Request timeout in seconds. |
 | `logger` | object | no-op | Object with `debug/info/warning/error` methods. |
 
-Use `https://sandbox.assinafy.com.br/v1` as `base_url` to work against the
-sandbox. `base_url` must carry only scheme, host, port, and path — the
+`base_url` must carry only scheme, host, port, and path — the
 constructor rejects a URL that embeds credentials (`https://user:pass@host/v1`,
 which would silently replace your API key or token with HTTP Basic auth) or
 that carries a query string or fragment (which would glue the request path into
@@ -230,7 +229,7 @@ roles cannot use `DigitalCertificate`.
 
 The browser completes the Web PKI operation using the signer's selected certificate.
 
-Both routes are deployed on production and sandbox, but they are **not**
+Both routes are deployed on production, but they are **not**
 published as operations in the OpenAPI document, so their request and response
 contract is unspecified and this SDK does not call them — drive that step
 through the Assinafy-hosted signing flow. Everything around it is covered:
@@ -939,9 +938,8 @@ time.
 | Can do | everything your account can do | only what the user approved |
 | The user can switch it off | no | yes, at any time |
 
-Application registration and consent use production. The sandbox also serves
-token endpoints and protected-resource metadata; configure the client with
-the base URL of the environment receiving the token.
+Application registration and consent use production; configure the client
+with the base URL of the environment receiving the token.
 
 The resource is a factory rather than an attribute, because an OAuth application
 has credentials of its own:
@@ -1814,16 +1812,8 @@ except AssinafyError as err:        # unexpected response shape, etc.
 | Environment | Base URL |
 | --- | --- |
 | Production | `https://api.assinafy.com.br/v1` |
-| Sandbox | `https://sandbox.assinafy.com.br/v1` |
-| Staging | `https://api.angry-pisco.stage.assinafy.com.br/v1` |
 
-Use disposable resources in the sandbox. WhatsApp messages are simulated there.
-OAuth registration and consent use the production authorization server; token
-endpoints and protected-resource metadata are also available in the sandbox.
-Staging publishes its own authorization-server URL and canonical API resource
-in protected-resource metadata. Pass that issuer/resource explicitly to
-`start_authorization(issuer=..., resource=...)`; the SDK defaults to production
-consent. Use the token host from that issuer's discovery metadata.
+OAuth registration and consent use the production authorization server.
 A1/A3 signing requires a real ICP-Brasil certificate on the signer's device
 and Assinafy's hosted signing flow.
 
@@ -1836,52 +1826,6 @@ python -m mypy src scripts/live_smoke.py
 python -m ruff check src tests scripts
 python -m ruff format --check src tests scripts
 ```
-
-### Live smoke test
-
-For CI-safe, non-mutating checks (no test email required):
-
-```bash
-ASSINAFY_API_KEY=... \
-ASSINAFY_ACCOUNT_ID=... \
-ASSINAFY_BASE_URL=https://sandbox.assinafy.com.br/v1 \
-ASSINAFY_READ_ONLY=1 \
-python scripts/live_smoke.py
-```
-
-For the disposable write flow:
-
-```bash
-ASSINAFY_API_KEY=... \
-ASSINAFY_ACCOUNT_ID=... \
-ASSINAFY_BASE_URL=https://sandbox.assinafy.com.br/v1 \
-ASSINAFY_TEST_EMAILS=first@example.com,second@example.com \
-ASSINAFY_SEND_TEST_NOTIFICATIONS=1 \
-ASSINAFY_TEST_ACCOUNT_LIFECYCLE=1 \
-ASSINAFY_TEST_USER_PREFERENCES=1 \
-python scripts/live_smoke.py
-```
-
-Set `ASSINAFY_TEST_EXTENDED_FLOWS=1` with the notification opt-in to exercise
-scheduled sends, watchers, capacities, notification history, contract changes,
-envelope membership/ZIP downloads and single-use embed exchanges. This requires
-staging and the relevant plan features. Test documents and embed origins are
-deleted, envelopes cancelled/deleted, and pending sends cancelled in cleanup.
-Cancelled/sent schedule history remains, as the API has no deletion endpoint.
-
-The script accepts only the exact sandbox and staging URLs; it refuses production
-and missing base URLs. It confirms read
-endpoints, signer/tag/field CRUD (including clearing a field's regex), template
-lookup and cost estimation, document upload, document tagging,
-`wait_until_ready` polling, cost estimation, and cleanup end-to-end. Every
-successfully returned resource ID is captured and its cleanup is attempted in a
-`finally` block. Cleanup retries only explicit HTTP 429 responses, with up to
-three waits of `Retry-After` seconds (20 by default, at most 60); other failures are reported. Webhook mutation is skipped unless an explicit test endpoint is
-supplied; when enabled, the oldest endpoint's prior configuration is restored.
-Endpoint listing is a read-only step.
-The notification opt-in sends real sandbox emails and may consume sandbox
-credits; omit it for CRUD-only smoke tests. Account and user-preference
-mutations are separate opt-ins and are cleaned/restored in `finally`.
 
 ### Release checklist
 

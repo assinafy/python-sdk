@@ -816,8 +816,8 @@ class DocumentResource(BaseResource):
 
         ``certificated_at`` is null when no certification event is recorded.
         ``agreement_code`` is the agreement code printed on the document
-        certificate. It is nullable: it can be ``None`` (or absent, as on the
-        sandbox today) even when ``is_valid`` is true, so never assume a
+        certificate. It is nullable: it can be ``None`` (or absent) even when
+        ``is_valid`` is true, so never assume a
         string. An unknown or invalid hash is also a successful
         verification response, with ``is_valid: false``, a diagnostic
         ``message``, and nullable document-specific fields rather than an HTTP

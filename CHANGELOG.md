@@ -2,6 +2,13 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.4.1] - 2026-12-02
+
+### Changed
+
+- Documentation and docstrings use the production API as the canonical public
+  base URL.
+
 ## [2.4.0] - 2026-11-30
 
 ### Added

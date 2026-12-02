@@ -65,9 +65,8 @@ class OAuthResource(BaseResource):
     message. :meth:`userinfo` is the exception: it authenticates like any other
     API route, so its ``401``/``403`` arrive in the ordinary envelope.
 
-    **Environments.** Use the production authorization server for browser
-    consent. OAuth metadata and token routes are also deployed on sandbox;
-    application registration and workspace consent belong to production.
+    **Environment.** Browser consent, application registration and workspace
+    consent use the production authorization server.
 
     The SDK stores no tokens, holds no refresh locks and renews nothing
     automatically. Those are application concerns.

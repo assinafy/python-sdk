@@ -100,9 +100,8 @@ class AssinafyClient:
             obtained through :meth:`oauth`. Used when ``api_key`` is not provided.
         account_id: Workspace/account ID used as the default for account-scoped
             methods (e.g. ``documents.list``). May be overridden per call.
-        base_url: API base URL. Defaults to ``https://api.assinafy.com.br/v1``
-            (use ``https://sandbox.assinafy.com.br/v1`` for sandbox). It must
-            carry only scheme, host, port, and path: embedded credentials
+        base_url: API base URL. Defaults to ``https://api.assinafy.com.br/v1``.
+            It must carry only scheme, host, port, and path: embedded credentials
             (``user:pass@``), a query string, or a fragment are rejected.
             Plaintext ``http://`` is rejected for every non-loopback host,
             because API keys, bearer tokens, signer access codes and OAuth

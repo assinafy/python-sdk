@@ -348,7 +348,7 @@ class AssignmentResource(BaseResource):
     "digital_certificate_requires_virtual_method"``. The API routes virtual
     certificate signers to ``POST /signers/certificate/start`` + ``/complete``,
     a two-step handshake with the signer's Web PKI browser extension. Those two
-    routes are deployed on both production and sandbox but are **not** listed as
+    routes are deployed on production but are **not** listed as
     operations in the OpenAPI document, so their body and response contract is
     unpublished and this SDK does not guess them. Everything around the
     certificate signature — creating a virtual assignment, ``confirm_data``,
