@@ -1357,9 +1357,8 @@ client.documents.estimate_cost_from_template(
 )
 ```
 
-The published OpenAPI exposes `list` only. `get` is retained because the route
-is deployed and answers on the live API, and the published schema text
-describes a single-template response that adds `default_document_tags`.
+`get` remains for compatibility with deployments that serve the legacy
+single-template route and may return 404.
 
 ### Tags
 
@@ -1411,6 +1410,7 @@ client.signers.confirm_data(
     signer_access_code,
     {"email": "signer@example.com", "has_accepted_terms": True},
 )
+client.signers.stop_reminders(signer_access_code)  # optional and idempotent
 client.signers.upload_signature(signer_access_code, png_bytes, "signature")
 # Alternative: client.signers.upload_signature(signer_access_code, png_bytes, reuse=True)
 client.signers.download_signature(signer_access_code, "signature")

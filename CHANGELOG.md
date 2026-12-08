@@ -2,6 +2,18 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.5.0] - 2026-12-08
+
+### Added
+
+- `signers.stop_reminders()` lets a signer stop automatic request or envelope
+  reminders while leaving manual reminders and deadline notices enabled.
+
+### Security
+
+- Raw client requests to the signer-only stop-reminders route omit configured
+  workspace credentials, including when the access-code query is missing.
+
 ## [2.4.1] - 2026-12-02
 
 ### Changed

@@ -12,10 +12,9 @@ class TemplateResource(BaseResource):
     Document creation from a template lives on
     :meth:`assinafy.resources.documents.DocumentResource.create_from_template`.
 
-    The published OpenAPI exposes ``list`` only. ``get`` is retained because
-    the route is deployed and answers on the live API (it authenticates rather
-    than 404s) and the published schema text describes a single-template
-    response. No template mutation or page-download paths are published.
+    ``get`` is retained for compatibility with deployments that still serve
+    the legacy single-template route; current deployments may return 404.
+    Template mutation and page downloads are not available through this SDK.
     """
 
     def list(
@@ -66,10 +65,9 @@ class TemplateResource(BaseResource):
     def get(self, template_id: str, account_id: str | None = None) -> dict[str, Any]:
         """``GET /accounts/{account_id}/templates/{template_id}`` — fetch one template.
 
-        This route is not published in the OpenAPI document; it is deployed on
-        the live API and the published schema text describes a single-template
-        response, so the SDK keeps it. ``default_document_tags`` lists the tags
-        auto-applied to documents created from this template.
+        This legacy compatibility route may return 404.
+        ``default_document_tags`` lists the tags auto-applied to documents
+        created from this template.
 
         Example response (``data`` envelope unwrapped)::
 

@@ -57,6 +57,7 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("PUT", "signers/accept-terms"),
         ("PUT", "signers/documents/decline-multiple"),
         ("PUT", "signers/documents/sign-multiple"),
+        ("PUT", "signers/stop-reminders"),
     }
 )
 _NO_CLIENT_AUTH_OPERATION_PATTERNS = tuple(

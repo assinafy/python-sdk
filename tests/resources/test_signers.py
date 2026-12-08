@@ -269,6 +269,16 @@ class TestSignerResource:
         assert http.last_kwargs["params"] == {"signer-access-code": "code"}
         assert "json" not in http.last_kwargs
 
+    def test_stop_reminders_sends_only_the_access_code(self) -> None:
+        http = MockHttp()
+        resource = SignerResource(http, "acc")
+
+        assert resource.stop_reminders("code") is None
+
+        assert http.calls[-1][0] == "PUT"
+        assert http.last_url == "signers/stop-reminders"
+        assert http.last_kwargs == {"params": {"signer-access-code": "code"}}
+
     def test_verify_email_posts_documented_hyphenated_body(self) -> None:
         http = MockHttp()
         resource = SignerResource(http, "acc")
@@ -417,6 +427,7 @@ def test_signer_facing_methods_reject_missing_code_before_io(code: str | None) -
     for call in (
         lambda: resource.get_self(code),  # type: ignore[arg-type]
         lambda: resource.accept_terms(code),  # type: ignore[arg-type]
+        lambda: resource.stop_reminders(code),  # type: ignore[arg-type]
         lambda: resource.verify_code(code, "123456"),  # type: ignore[arg-type]
         lambda: resource.verify_email(code, "123456"),  # type: ignore[arg-type]
         lambda: resource.confirm_data("doc-1", code, {"email": "a@example.com"}),  # type: ignore[arg-type]

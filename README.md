@@ -91,6 +91,7 @@ public_client.signers.verify_code(signer_access_code, verification_code)
 public_client.signers.confirm_data(document["id"], signer_access_code, {
     "email": "signer@example.com", "has_accepted_terms": True,
 })
+# Opcional: public_client.signers.stop_reminders(signer_access_code)
 view = public_client.assignments.get_for_signer(signer_access_code)
 signed = public_client.assignments.sign(
     document["id"], assignment["id"], [], signer_access_code

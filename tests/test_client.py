@@ -146,6 +146,7 @@ class TestAssinafyClient:
             ("POST", "verify"),
             ("PUT", "documents/doc/signers/confirm-data"),
             ("PUT", "signers/accept-terms"),
+            ("PUT", "signers/stop-reminders"),
             ("POST", "signature"),
             ("GET", "signature/signature"),
             ("GET", "signers/signer/documents/doc/download/original"),

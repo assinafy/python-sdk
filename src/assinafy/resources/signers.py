@@ -18,9 +18,9 @@ class SignerResource(BaseResource):
 
     The account-scoped methods (``create``/``get``/``list``/``update``/
     ``delete``) authenticate with the workspace API key or bearer token. The signer-session
-    methods (``get_self``/``accept_terms``/``verify_email``/``confirm_data``/
-    ``upload_signature``/``download_signature``) authenticate with a
-    per-signer access code obtained through the verification flow.
+    methods (``get_self``/``accept_terms``/``stop_reminders``/``verify_email``/
+    ``confirm_data``/``upload_signature``/``download_signature``) authenticate
+    with a per-signer access code obtained through the verification flow.
 
     Signer-returning methods expose this complete unwrapped shape::
 
@@ -306,6 +306,24 @@ class SignerResource(BaseResource):
         return self._call_dict(
             "Failed to accept signer terms",
             lambda: self._http.put("signers/accept-terms", params=query),
+        )
+
+    def stop_reminders(self, signer_access_code: str) -> None:
+        """``PUT /signers/stop-reminders`` — stop automatic signer reminders.
+
+        Query: ``signer-access-code`` from the reminder link. Request body:
+        none. The documented empty ``data: []`` success maps to ``None``.
+
+        For a document in an envelope, this stops automatic reminders for the
+        whole envelope. Manual reminders and the notice before the deadline
+        still go out. No verification code is required, and repeated calls are
+        idempotent. HTTP 400 means a sequential step has not started, 401 means
+        no request has the code, and 410 means signer access has closed.
+        """
+        query = self._signer_query(signer_access_code)
+        self._call_void(
+            "Failed to stop signer reminders",
+            lambda: self._http.put("signers/stop-reminders", params=query),
         )
 
     def verify_email(
