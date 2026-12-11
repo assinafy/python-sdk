@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from typing import Any
 
@@ -8,6 +9,7 @@ import pytest
 
 from assinafy import ApiError, AssinafyClient, ValidationError
 from assinafy.resources.envelopes import EnvelopeResource
+from tests.conftest import recording_client
 
 
 def payload() -> dict[str, Any]:
@@ -458,3 +460,33 @@ def test_envelope_refusals_happen_before_io(
         with pytest.raises(ValidationError, match=match):
             getattr(EnvelopeResource(http, "account"), operation)(*args)
     assert requests == []
+
+
+@pytest.mark.parametrize("team_id", ["team-1", None])
+def test_move_to_team_puts_the_envelope_under_a_team(team_id: str | None) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "env-1", "team_id": team_id}, seen) as client:
+        client.envelopes.move_to_team("env-1", team_id)
+    assert (seen[0].method, seen[0].url.path) == ("PUT", "/v1/accounts/acc/envelopes/env-1/team")
+    assert json.loads(seen[0].content) == {"team_id": team_id}
+
+
+def test_envelope_signer_ids_are_unique_ignoring_case() -> None:
+    body = {**payload(), "signers": [{"id": "abc"}, {"id": "ABC"}]}
+    with recording_client({}, []) as client, pytest.raises(ValidationError, match="unique"):
+        client.envelopes.create(body)
+
+
+def test_create_and_estimate_forward_the_reminder() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "env-1"}, seen) as client:
+        client.envelopes.create({**payload(), "reminder": "daily"})
+        client.envelopes.estimate_cost({**payload(), "reminder": "weekly"})
+    assert json.loads(seen[0].content)["reminder"] == "daily"
+    assert json.loads(seen[1].content)["reminder"] == "weekly"
+
+
+@pytest.mark.parametrize("reminder", ["monthly", {}, []])
+def test_create_rejects_an_unknown_reminder(reminder: object) -> None:
+    with recording_client({}, []) as client, pytest.raises(ValidationError, match="reminder"):
+        client.envelopes.create({**payload(), "reminder": reminder})

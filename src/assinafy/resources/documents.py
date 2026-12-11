@@ -12,6 +12,7 @@ from ..types import (
 )
 from ..utils import (
     QUERY_PARAM_ALIASES,
+    build_team_target,
     clean_params,
     idempotency_headers,
     load_file_source,
@@ -38,7 +39,7 @@ _READY_STATUSES = frozenset(
 )
 _FAILED_STATUSES = frozenset({"failed", "rejected_by_signer", "rejected_by_user", "expired"})
 _TEMPLATE_OPTIONS = frozenset(
-    {"name", "message", "expires_at", "editor_fields", "tags", "max_total_credits"}
+    {"name", "message", "expires_at", "editor_fields", "tags", "max_total_credits", "team_id"}
 )
 _TEMPLATE_SIGNER_FIELDS = frozenset(
     {
@@ -70,7 +71,7 @@ class DocumentResource(BaseResource):
          "verification_code": null, "verification_url": null,
          "is_closed": false, "signing_url": "https://app.example/sign/document-id",
          "decline_reason": null, "declined_by": null, "tags": [],
-         "assignment": null, "pages": [],
+         "assignment": null, "pages": [], "team_id": null,
          "created_at": "2026-06-03T03:54:16Z",
          "updated_at": "2026-06-03T03:54:17Z"}
 
@@ -79,12 +80,16 @@ class DocumentResource(BaseResource):
     documents can lack a verification code. ``resource`` is present in single
     resource responses. Lists and single-document reads include ``assignment``
     and ``pages``; search omits both, and upload includes only ``pages``.
+    ``team_id`` names the team the document is filed under, or is null when
+    the whole workspace sees it.
     """
 
     def upload(
         self,
         source: dict[str, Any],
         account_id: str | None = None,
+        *,
+        team_id: str | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/documents`` — upload a document.
 
@@ -97,6 +102,10 @@ class DocumentResource(BaseResource):
         documents to 2000 pages).
 
         ``account_id`` overrides the client's default account for this call.
+        ``team_id`` adds a ``team_id`` form field that files the document under
+        a team the caller belongs to (an owner: any team of the workspace);
+        omitted, it belongs to no team and the whole workspace sees it. Teams
+        need the Teams plan feature (403 ``PlanRestricted`` otherwise).
 
         Example response (``data`` envelope unwrapped)::
 
@@ -107,11 +116,12 @@ class DocumentResource(BaseResource):
              "verification_code": null, "verification_url": null,
              "is_closed": false, "signing_url": "https://app.../sign/1031ff86...",
              "decline_reason": null, "declined_by": null, "tags": [],
-             "created_at": "2026-06-05T20:50:43Z",
+             "team_id": null, "created_at": "2026-06-05T20:50:43Z",
              "updated_at": "2026-06-05T20:50:44Z", "pages": []}
         """
         buffer, file_name = load_file_source(source)
         media_type = _validate_upload(buffer, file_name)
+        form = None if team_id is None else build_team_target(team_id)
 
         acc_id = self._account_id(account_id)
         self._logger.info("Uploading document", {"file_name": file_name, "size": len(buffer)})
@@ -121,6 +131,7 @@ class DocumentResource(BaseResource):
             lambda: self._http.post(
                 f"accounts/{acc_id}/documents",
                 files={"file": (file_name, buffer, media_type)},
+                data=form,
             ),
         )
         if not document or not document.get("id"):
@@ -138,12 +149,16 @@ class DocumentResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /accounts/{account_id}/documents`` — list workspace documents.
 
-        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``),
-        ``search``, ``sort`` (``name`` or ``updated_at``, prefixed by ``-`` for
-        descending; default ``-updated_at``), ``status``, ``method``,
-        ``envelope_id`` and ``tags`` (comma-separated tag IDs). Returns
+        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
+        default, at most 50 — a larger value answers 50), ``search`` (partial
+        match on document name, signer name or signer email), ``sort``
+        (``name`` or ``updated_at``, prefixed by ``-`` for descending; default
+        ``-updated_at``; other values are ignored), ``status``, ``method``
+        (``virtual`` or ``collect``), ``envelope_id`` and ``tags``
+        (comma-separated tag IDs; only documents having all of them). Returns
         ``{"data": [...], "meta": {...}}`` where ``meta`` is built from the
-        documented ``x-pagination-*`` response headers.
+        documented ``x-pagination-*`` response headers. Every row includes its
+        ``assignment`` and ``pages``; :meth:`search` is the lighter list.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -157,7 +172,7 @@ class DocumentResource(BaseResource):
                  "decline_reason": null, "declined_by": null,
                  "tags": [{"id": "1031ff85...", "name": "Contracts",
                            "color": null}],
-                 "assignment": null, "pages": [],
+                 "assignment": null, "pages": [], "team_id": null,
                  "verification_code": null, "verification_url": null,
                  "created_at": "2026-06-05T20:50:33Z",
                  "updated_at": "2026-06-05T20:50:41Z"}
@@ -215,8 +230,12 @@ class DocumentResource(BaseResource):
         ``decline_reason`` is visible only to the document's creator.
         Workspace reads accept ``expand="envelope_id,envelope"`` (or a list)
         to include the envelope ID and/or ``{id, name}``, null outside one.
-        An optional ``signer_access_code`` uses only that code and returns only
-        the signer's assignment items, omitting other signers and their links.
+        An optional ``signer_access_code`` uses only that code, finds only
+        documents the signer has been sent and returns only the signer's own
+        assignment items, without ``signers``, ``signing_urls``,
+        ``copy_receivers`` or ``summary``; ``tags`` is then always empty. With
+        a code the API answers 400 while the signer's step has not started
+        (sequential signing) and 410 once the code is closed.
         Envelope expansion is for workspace reads.
 
         Example response (``data`` envelope unwrapped)::
@@ -230,6 +249,7 @@ class DocumentResource(BaseResource):
              "template_id": null, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null,
              "verification_code": null, "verification_url": null, "has_contract": false,
+             "team_id": null,
              "pages": [{"id": "1031ff87...", "number": 1, "height": 1651,
                         "width": 1275,
                         "download_url": "https://.../pages/1031ff87.../download"}],
@@ -257,8 +277,9 @@ class DocumentResource(BaseResource):
         ``uploaded`` or ``metadata_ready`` status with no signers yet); once an
         assignment exists or the document is certificated the API locks the name
         and returns a 400. ``expand="assignment,pages"`` optionally includes
-        those document fields in the response. Server-side the name is normalized (diacritics
-        removed) and capped at 255 characters.
+        those document fields in the response. Server-side the name is
+        normalized (diacritics removed, unsupported characters replaced with
+        dashes) and capped at 255 characters.
 
         Example request body (JSON)::
 
@@ -271,7 +292,7 @@ class DocumentResource(BaseResource):
              "name": "Renamed via SDK.pdf", "status": "metadata_ready",
              "artifacts": {"original": "https://.../download/original",
                            "thumbnail": "https://.../thumbnail"},
-             "is_closed": false, "tags": [],
+             "is_closed": false, "tags": [], "team_id": null,
              "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null,
              "verification_code": null, "verification_url": null,
@@ -303,11 +324,12 @@ class DocumentResource(BaseResource):
         A compact counterpart to :meth:`list`: it returns documents **without**
         the expanded ``assignment`` / ``pages`` fields, which makes it cheaper
         for autocomplete/typeahead. ``params`` accepts ``search`` (partial match
-        on document name / signer name / signer email), ``status``, ``envelope_id``, ``sort``
-        (``name``/``updated_at`` with optional ``-`` for descending), and the
-        usual ``page`` / ``per_page`` (sent as ``per-page``) pagination keys.
-        Returns ``{"data": [...], "meta": {...}}`` when the API returns the
-        ``x-pagination-*`` headers.
+        on document name / signer name / signer email), ``status``,
+        ``envelope_id``, ``sort`` (``name``/``updated_at`` with optional ``-``
+        for descending; default ``-updated_at``, other values are ignored), and
+        the usual ``page`` / ``per_page`` (sent as ``per-page``; 20 by default,
+        at most 50) pagination keys. Returns ``{"data": [...], "meta": {...}}``
+        with ``meta`` built from the ``x-pagination-*`` response headers.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -320,10 +342,12 @@ class DocumentResource(BaseResource):
                  "is_closed": false,
                  "signing_url": "https://app.../sign/103b08a1...",
                  "decline_reason": null, "declined_by": null, "tags": [],
+                 "team_id": null,
                  "verification_code": null, "verification_url": null,
                  "created_at": "2026-06-05T20:50:43Z",
                  "updated_at": "2026-06-05T20:50:49Z"}
-             ]}
+             ],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
 
         Request body: none.
         """
@@ -360,7 +384,7 @@ class DocumentResource(BaseResource):
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
              "verification_code": null, "verification_url": null,
-             "assignment": null, "pages": [],
+             "assignment": null, "pages": [], "team_id": null,
              "created_at": "2026-06-03T03:54:16Z",
              "updated_at": "2026-06-03T03:54:17Z"}
         """
@@ -423,7 +447,11 @@ class DocumentResource(BaseResource):
         With ``signer_access_code``, only ``original`` is available (other
         artifacts are refused before the request, as the API answers ``403``),
         and workspace credentials are omitted; signers receive the certified
-        copy by e-mail or WhatsApp.
+        copy by e-mail or WhatsApp. With a code the API answers 400 while the
+        signer's step has not started (sequential signing) and 410 once the
+        code is closed, more than 30 minutes after the signer finished.
+        ``bundle`` is a ZIP of the original, certificated and certificate-page
+        artifacts, plus ``pades`` when the document has one.
 
         Request body: none.
         """
@@ -452,8 +480,11 @@ class DocumentResource(BaseResource):
         callers. It returns 404 before certification and 503 with
         ``Retry-After`` while rendering is busy; it is refused locally with a
         signer code (the API answers 404). Other ``artifact`` values are ignored
-        by the API. Signed renders are not cacheable.
-        An optional ``signer_access_code`` sends only that code.
+        by the API. The API serves the plain thumbnail as privately cacheable
+        for a day with an ``ETag``; signed renders are ``no-store``.
+        An optional ``signer_access_code`` sends only that code; the API then
+        answers 400 while the signer's step has not started (sequential
+        signing) and 410 once the code is closed.
         Request body: none.
         """
         doc_id = self._path_id(document_id, "Document ID")
@@ -474,14 +505,18 @@ class DocumentResource(BaseResource):
         """``GET /documents/{document_id}/pages/{page_id}/download`` — page image (image bytes).
 
         An optional ``signer_access_code`` sends only that code; the server
-        checks that the signer can access the document.
+        checks that the signer can access the document, answering 400 while
+        the signer's step has not started (sequential signing) and 410 once
+        the code is closed.
         ``page_id`` comes from the ``pages[].id`` of :meth:`get` once metadata
         processing has produced page renders. ``artifact="certificated"``
         renders signatures and stamps for workspace callers, with the same
-        404/503 behavior as :meth:`thumbnail`. Certificate pages have no page
-        IDs; digital-certificate seals are visible only in the PAdES artifact.
-        The first render may wait up to 30 seconds; use a suitable client
-        timeout and honor ``ApiError.retry_after`` on HTTP 503. No automatic retry.
+        404/503 behavior and caching as :meth:`thumbnail`. Certificate pages
+        have no page IDs; digital-certificate seals are visible only in the
+        PAdES artifact. The first signed render of a page takes longer, and a
+        request that finds the pages being rendered waits up to 30 seconds; use
+        a suitable client timeout and honor ``ApiError.retry_after`` on HTTP
+        503. No automatic retry.
 
         Request body: none.
         """
@@ -499,12 +534,16 @@ class DocumentResource(BaseResource):
         """``GET /documents/{document_id}/activities`` — event activity log.
 
         Returns one page, newest first, with 20 activities by default. ``params``
-        accepts ``page``, ``per_page`` (sent as ``per-page``), and ``sort``;
-        ``sort="id"`` selects oldest first. Request successive pages until an
-        empty list is returned to read the full history. Each activity's
-        ``payload`` contains an event-specific snapshot, or ``[]`` for events
-        that record nothing (``document_uploaded``, ``document_metadata_ready``,
-        ``document_prepared``).
+        accepts ``page``, ``per_page`` (sent as ``per-page``; at most 50, a
+        larger value answers 50), and ``sort``: ``-id`` (default, newest
+        first), ``id`` (oldest first), or ``event`` / ``-event`` to order by
+        event name. Request successive pages until an empty list is returned to
+        read the full history. Each activity's ``payload`` contains an
+        event-specific snapshot, or ``[]`` for events that record nothing
+        (``document_uploaded``, ``document_metadata_ready``,
+        ``document_prepared``). The e-mail delivery events
+        (``signature_request_delivered``, ``signature_request_opened``) reach
+        subscribed webhooks only and are not part of this list.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -564,7 +603,10 @@ class DocumentResource(BaseResource):
 
             [{"id": "signer-id", "full_name": "Example Watcher",
               "email": "watcher@example.com", "whatsapp_phone_number": null,
-              "government_id": null, "has_accepted_terms": false}]
+              "government_id": null, "has_accepted_terms": false,
+              "language": null}]
+
+        ``language`` is ``pt-BR``, ``en`` or null until the contact chooses one.
 
         Requires workspace credentials; OAuth applications receive 403.
         """
@@ -582,9 +624,10 @@ class DocumentResource(BaseResource):
         JSON: {"watcher_ids": ["signer-id"]}; [] clears the list. Returns the
         signer object array documented by watchers(). Up to ten workspace
         contacts with email; repeated IDs count once. Contacts receive a queued
-        email when signing finishes, is declined or expires, with no file/link.
+        email when signing finishes, is declined or expires, with no file/link;
+        a signer named as a watcher gets it besides their own notices.
         Watchers can change until the document ends. The server checks contact
-        membership, email and document state. OAuth applications receive 403.
+        membership, email and document state (400). OAuth applications receive 403.
         """
         doc_id = self._path_id(document_id, "Document ID")
         if not isinstance(watcher_ids, list) or any(
@@ -599,7 +642,7 @@ class DocumentResource(BaseResource):
             lambda: self._http.put(f"documents/{doc_id}/watchers", json={"watcher_ids": ids}),
         )
 
-    def delete(self, document_id: str) -> None:
+    def delete(self, document_id: str, *, unassigned_only: bool | None = None) -> None:
         """``DELETE /documents/{document_id}`` — delete a document.
 
         The API only permits deletion when the document is in a deletable
@@ -607,16 +650,22 @@ class DocumentResource(BaseResource):
         ``pending_identity_review``, ``rejected_by_signer``, ``rejected_by_user``,
         ``failed``). A document out for signature or awaiting identity review
         is first cancelled, as :meth:`cancel` does, which notifies its signers.
-        A 400 is returned otherwise, and a 409 with ``ApiError.code``
-        ``EnvelopeOpen`` while the document belongs to an open envelope; both
-        surface as :class:`~assinafy.errors.ApiError`.
+        ``unassigned_only=True`` (query ``unassigned_only=true``) deletes the
+        document only when it has no assignment and never cancels one; an
+        assigned document then answers 409 with ``ApiError.code``
+        ``DocumentAssigned``. A scheduled send that has not run yet is not an
+        assignment. A certificated, uploading or processing document
+        answers 400, and a document in an open envelope 409 ``EnvelopeOpen``.
         Request body: none. OpenAPI returns ``data: []`` on success; the SDK
         maps that empty result to ``None``.
         """
         doc_id = self._path_id(document_id, "Document ID")
+        if unassigned_only is not None and not isinstance(unassigned_only, bool):
+            raise ValidationError("unassigned_only must be boolean")
+        query = {} if unassigned_only is None else {"unassigned_only": str(unassigned_only).lower()}
         return self._call_void(
             "Failed to delete document",
-            lambda: self._http.delete(f"documents/{doc_id}"),
+            lambda: self._http.delete(f"documents/{doc_id}", params=query),
         )
 
     def cancel(self, document_id: str) -> dict[str, Any]:
@@ -679,7 +728,9 @@ class DocumentResource(BaseResource):
         ``options`` may include string ``name``/``message``, ISO 8601
         ``expires_at`` (a missing offset means UTC; a date means 23:59 UTC that
         day, at least one hour in the future), ``editor_fields`` entries shaped as
-        ``{"field_id": "...", "value": "..."}``, and a list of tag names.
+        ``{"field_id": "...", "value": "..."}``, a list of tag names, and
+        ``team_id`` to file the document under a team the caller belongs to
+        (403 ``PlanRestricted`` without the Teams plan feature).
         Every placed Editor field needs a non-empty string value.
         Missing tag names are auto-created and merged with the template's
         default document tags. ``max_total_credits`` caps spending at a finite,
@@ -721,7 +772,7 @@ class DocumentResource(BaseResource):
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
-             "assignment": null, "pages": [],
+             "assignment": null, "pages": [], "team_id": null,
              "verification_code": null, "verification_url": null,
              "created_at": "2026-06-03T03:54:16Z",
              "updated_at": "2026-06-03T03:54:17Z"}
@@ -802,7 +853,9 @@ class DocumentResource(BaseResource):
     def verify(self, signature_hash: str) -> dict[str, Any]:
         """``GET /documents/{signature_hash}/verify`` — public signature verification.
 
-        Complete unwrapped response for a valid document::
+        ``signature_hash`` is the hash found on a signed document; a document's
+        ``verification_code`` is accepted in the same position. No credentials
+        are required. Complete unwrapped response for a valid document::
 
             {"hash": "0000000000000000000000000000000000000000",
              "id": "document-id",
@@ -815,13 +868,15 @@ class DocumentResource(BaseResource):
              "message": ""}
 
         ``certificated_at`` is null when no certification event is recorded.
+        ``completed_at`` is when the last signature was made; ``verified_at``
+        is the time of this request, not of signing or certification.
         ``agreement_code`` is the agreement code printed on the document
         certificate. It is nullable: it can be ``None`` (or absent) even when
         ``is_valid`` is true, so never assume a
-        string. An unknown or invalid hash is also a successful
-        verification response, with ``is_valid: false``, a diagnostic
-        ``message``, and nullable document-specific fields rather than an HTTP
-        error.
+        string. An unknown hash, or one of a document that is not signed, is
+        also a successful (HTTP 200) verification response, with
+        ``is_valid: false``, a ``message`` giving the reason, and null
+        document-specific fields rather than an HTTP error.
 
         Request body: none.
         """
@@ -902,8 +957,8 @@ class DocumentResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            [{"id": "1031ff86...", "name": "Contracts", "color": null,
-              "created_at": "2026-06-05T20:50:43Z",
+            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+              "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
 
         Request body: none.
@@ -934,8 +989,8 @@ class DocumentResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            [{"id": "1031ff86...", "name": "Contracts", "color": null,
-              "created_at": "2026-06-05T20:50:43Z",
+            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+              "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
         """
         acc_id = self._account_id(account_id)
@@ -969,8 +1024,8 @@ class DocumentResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            [{"id": "1031ff86...", "name": "Contracts", "color": null,
-              "created_at": "2026-06-05T20:50:43Z",
+            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+              "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
         """
         acc_id = self._account_id(account_id)
@@ -993,7 +1048,8 @@ class DocumentResource(BaseResource):
         """``DELETE /accounts/{account_id}/documents/{document_id}/tags/{tag_id}``.
 
         Detaches one tag from a document. The tag resource itself is not deleted.
-        Request body: none.
+        The API answers 404 for a document outside the workspace or filed under
+        a team the caller does not see. Request body: none.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -1005,6 +1061,31 @@ class DocumentResource(BaseResource):
         return self._call_dict(
             "Failed to detach document tag",
             lambda: self._http.delete(f"accounts/{acc_id}/documents/{doc_id}/tags/{tid}"),
+        )
+
+    def move_to_team(self, document_id: str, team_id: str | None) -> dict[str, Any]:
+        """``PUT /documents/{document_id}/team`` — file a document under a team.
+
+        ``team_id`` names the team, or ``None`` (sent as JSON ``null``) files it
+        under no team, which only owners may do. An owner moves any document;
+        its sender moves it into a team they belong to. A document of an
+        envelope moves with its envelope. Filing under a team needs the Teams
+        plan feature (403 ``PlanRestricted`` otherwise); a caller who is not
+        allowed to move the document also receives 403.
+
+        Example request body (JSON)::
+
+            {"team_id": "team-id"}
+
+        Example response (``data`` envelope unwrapped): the complete document
+        shape documented on :class:`DocumentResource`, with ``"team_id":
+        "team-id"``.
+        """
+        doc_id = self._path_id(document_id, "Document ID")
+        body = build_team_target(team_id)
+        return self._call_dict(
+            "Failed to move document to team",
+            lambda: self._http.put(f"documents/{doc_id}/team", json=body),
         )
 
 
@@ -1089,6 +1170,8 @@ def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
     if expires_at is not None:
         validate_expiration(expires_at, "expires_at")
     validate_credit_ceiling(options.get("max_total_credits"))
+    if options.get("team_id") is not None:
+        build_team_target(options["team_id"])
     tags = options.get("tags")
     if tags is not None and (
         not isinstance(tags, list)

@@ -49,6 +49,8 @@ _LINK_TERMS = {
 }
 _LINK_FIELDS = {"parent_document_id", "relation_type", "updated_at"}
 _EXPANSIONS = frozenset({"document"})
+# The API refuses a counterparty name holding an HTML tag; "<" and ">" alone are text.
+_HTML_TAG = re.compile(r"</?[A-Za-z][^>]*>")
 
 
 class ContractResource(BaseResource):
@@ -145,7 +147,9 @@ class ContractResource(BaseResource):
     def get(self, document_id: str, account_id: str | None = None) -> dict[str, Any]:
         """GET /v1/accounts/{accountId}/documents/{documentId}/contract — read terms.
 
-        No request body or query. A missing contract raises ``ApiError`` (404).
+        No request body or query. A document outside the workspace raises
+        ``ApiError`` (404); so does one without contract terms, with
+        ``ApiError.code`` ``NoContractTerms``.
         Response for a contract includes its applied then pending amendments::
 
             {"resource": "document_contract", "document_id": "doc-1", "status": "active",
@@ -185,7 +189,10 @@ class ContractResource(BaseResource):
         exists. ``status`` and ``relation_type`` cannot be null.
         ``external_references`` replaces the entire list; [] or null clears it.
         ``updated_at`` is an optional RFC 3339 precondition (null disables it);
-        stale writes raise ``ApiError`` (409), without changing the contract.
+        stale writes raise ``ApiError`` (409 ``ContractChanged``), without
+        changing the contract. New terms and a first link have nothing to have
+        read, so sending it with them also answers 409; on a pending amendment
+        send that link's own ``updated_at``.
 
         Request (all keys optional; at least one required)::
 
@@ -199,10 +206,13 @@ class ContractResource(BaseResource):
         Values are finite, nonnegative and at most 9999999999999.99 with two
         decimal places. Currency is three letters. Dates use YYYY-MM-DD from
         year 1000; end is not before start. Renewal months are 1–600 and notice
-        days 0–3650. Counterparty names have at most 255 characters; taxpayer
+        days 0–3650. Counterparty names have at most 255 characters (the API
+        refuses one holding HTML); taxpayer
         IDs are valid CPF/CNPJ, formatted or not. Owner IDs name active members.
         Metadata has at most 50 keys (1–40 letters/digits/_.-), with plain text
-        values up to 500 characters. External references have at most 20 items:
+        values up to 500 characters. The API refuses a number under a metadata
+        key ending in ``_at`` or named ``stuck_since`` (``400``
+        ``NumberUnderDateKey``). External references have at most 20 items:
         system is 1–64 letters/digits/_.-, id is 1–255 characters without emoji
         or other four-byte characters. The API handles reference deduplication.
 
@@ -259,7 +269,7 @@ class ContractResource(BaseResource):
 
         No body. Optional query ``expand=document`` includes the root's document
         under ``document``, including its name. Reads a family's root from any member document.
-        Missing terms raise ``ApiError`` (404). Response::
+        Missing terms raise ``ApiError`` (404 ``NoContractTerms``). Response::
 
             {"resource": "document_contract", "document_id": "doc-1", "status": "active",
              "counterparty_name": "Example Company", "counterparty_taxpayer_id": null,
@@ -290,6 +300,7 @@ class ContractResource(BaseResource):
         12), until in the future, and requires term. Both guards prevent duplicate
         renewals; the SDK never retries automatically. Optional ``updated_at``
         adds a 409 precondition. Omitted value is unchanged; null clears it.
+        A document without terms answers 404 ``NoContractTerms``.
 
         Request by term: ``{"term": 1, "value": 1300}``. Explicit-date request::
 
@@ -328,7 +339,8 @@ class ContractResource(BaseResource):
 
         Reason is nullable text of at most 500 characters; the API strips HTML
         and records it in document_contract_terminated. A stale updated_at raises
-        409; an already terminated contract raises 400. Response::
+        409; an already terminated contract raises 400; a document without
+        terms raises 404 ``NoContractTerms``. Response::
 
             {"resource": "document_contract", "document_id": "doc-1", "status": "terminated",
              "counterparty_name": "Example Company", "counterparty_taxpayer_id": null,
@@ -438,8 +450,6 @@ def _validate_payload(
                 if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", field):
                     raise ValidationError("Invalid metadata key")
                 _text(text, "metadata value", 500)
-                if re.search(r"<[^>]+>", text):
-                    raise ValidationError("metadata values must be plain text")
         elif key == "external_references":
             if not isinstance(value, list) or len(value) > 20:
                 raise ValidationError("external_references must be a list of at most 20 items")
@@ -458,7 +468,7 @@ def _validate_payload(
             _text(value, key, maximum)
             if key in {"owner_id", "parent_document_id"} and not value.strip():
                 raise ValidationError(f"{key} must be non-empty")
-            if key == "counterparty_name" and re.search(r"<[^>]+>", value):
+            if key == "counterparty_name" and _HTML_TAG.search(value):
                 raise ValidationError("counterparty_name must be plain text")
     start, end = payload.get("start_date"), payload.get("end_date")
     if start and end and end < start:

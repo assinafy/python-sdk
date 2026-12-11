@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..errors import AssinafyError, ValidationError
@@ -7,6 +8,8 @@ from ..utils import QUERY_PARAM_ALIASES, build_signer_payload, clean_params, val
 from .base import BaseResource
 
 _SIGNATURE_TYPES = frozenset({"signature", "initial"})
+# pt-BR or en, with regional variants the API folds into them (en-US is saved as en).
+_LANGUAGE = re.compile(r"(pt|en)(-[a-z0-9]{2,8})*", re.IGNORECASE | re.ASCII)
 _SIGNATURE_CONTENT_TYPES = frozenset({"image/png", "image/jpeg"})
 _CONFIRM_DATA_FIELDS = frozenset(
     {"full_name", "email", "government_id", "whatsapp_phone_number", "has_accepted_terms"}
@@ -18,15 +21,26 @@ class SignerResource(BaseResource):
 
     The account-scoped methods (``create``/``get``/``list``/``update``/
     ``delete``) authenticate with the workspace API key or bearer token. The signer-session
-    methods (``get_self``/``accept_terms``/``stop_reminders``/``verify_email``/
-    ``confirm_data``/``upload_signature``/``download_signature``) authenticate
-    with a per-signer access code obtained through the verification flow.
+    methods (``get_self``/``set_language``/``verify_code``/``confirm_data``/
+    ``accept_terms``/``identity_verification``/``start_identity_verification``/
+    ``upload_signature``/``download_signature``/``stop_reminders``) send only
+    the per-signer access code from the signing link.
 
     Signer-returning methods expose this complete unwrapped shape::
 
         {"resource": "signer", "id": "signer-id", "full_name": "Example Signer",
          "email": "signer@example.com", "whatsapp_phone_number": null,
-         "government_id": null, "has_accepted_terms": false}
+         "government_id": null, "has_accepted_terms": false, "language": null}
+
+    ``language`` is ``pt-BR``, ``en`` or null until the signer chooses one.
+
+    Signer-session refusals a client can act on are HTTP 400 with
+    :attr:`~assinafy.errors.ApiError.code`: ``EmailVerificationRequired``,
+    ``WhatsappVerificationRequired`` and ``IdentityVerificationRequired``
+    (verification not done), ``SignerDataUnconfirmed`` (call
+    :meth:`confirm_data`) and ``TermsNotAccepted`` (call :meth:`accept_terms`).
+    Each method names the ones it can return. A sequential step that has not
+    started is a plain 400, and a closed access code is 410.
     """
 
     def create(self, payload: dict[str, Any], account_id: str | None = None) -> dict[str, Any]:
@@ -38,6 +52,8 @@ class SignerResource(BaseResource):
         ``government_id`` (CPF or CNPJ) when the signer will use the
         ``DigitalCertificate`` verification method, or a valid CPF for
         ``IdDocumentFaceMatchBasic`` (identity document, face match and liveness).
+        The phone number and ``government_id`` are normalized on save. An
+        undeliverable email returns HTTP 400 with code ``InvalidEmail``.
 
         Example request body (JSON)::
 
@@ -47,7 +63,7 @@ class SignerResource(BaseResource):
 
             {"resource": "signer", "id": "1031ff86...", "full_name": "John Doe",
              "email": "john@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": false}
+             "government_id": null, "has_accepted_terms": false, "language": null}
         """
         body = build_signer_payload(payload, require_full_name=True)
         acc_id = self._account_id(account_id)
@@ -67,7 +83,7 @@ class SignerResource(BaseResource):
 
             {"resource": "signer", "id": "1031ff86...", "full_name": "John Doe",
              "email": "john@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": false}
+             "government_id": null, "has_accepted_terms": false, "language": null}
 
         Request body: none.
         """
@@ -85,16 +101,17 @@ class SignerResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /accounts/{account_id}/signers`` — list workspace signers.
 
-        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``), and
-        ``search``. Other keys are forwarded for compatibility with older
-        deployments. Returns ``{"data": [...], "meta": {...}}``.
+        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
+        default, at most 50, a larger value answers 50) and ``search`` (matches
+        ``full_name`` or ``email``). Other keys are forwarded for compatibility
+        with older deployments. Returns ``{"data": [...], "meta": {...}}``.
 
         Example response (``data`` envelope unwrapped)::
 
             {"data": [
                 {"resource": "signer", "id": "19e6b92e...", "full_name": "John Doe",
                  "email": "john@example.com", "whatsapp_phone_number": null,
-                 "government_id": null, "has_accepted_terms": false}
+                 "government_id": null, "has_accepted_terms": false, "language": null}
              ],
              "meta": {"current_page": 1, "per_page": 20, "total": 3, "last_page": 1}}
 
@@ -120,9 +137,11 @@ class SignerResource(BaseResource):
         Send an empty string to clear ``email``, ``whatsapp_phone_number`` or
         ``government_id``. The SDK omits ``None`` for compatibility; use ``""``
         when clearing a field. ``full_name`` cannot be cleared.
+        An undeliverable new email returns HTTP 400 with code ``InvalidEmail``.
         Verification integrity rules apply server-side: ``email`` cannot be
         changed once email-verified for an in-flight document, and the same for
-        ``whatsapp_phone_number``. Changes to an unverified channel invalidate
+        ``whatsapp_phone_number`` (HTTP 400 naming the documents). Changes to an
+        unverified channel invalidate
         its in-flight access links and codes; resend the signature request to
         deliver new ones. Certificated documents do not block updates, except a
         document of an envelope while another of the signer's documents in it is
@@ -136,9 +155,10 @@ class SignerResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            {"resource": "signer", "id": "signer-id", "full_name": "Example Signer",
+            {"resource": "signer", "id": "signer-id", "full_name": "Johnny Doe",
              "email": "signer@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": false}
+             "government_id": "00000000000", "has_accepted_terms": false,
+             "language": null}
         """
         acc_id = self._account_id(account_id)
         sid = self._path_id(signer_id, "Signer ID")
@@ -177,13 +197,7 @@ class SignerResource(BaseResource):
 
             {"resource": "signer", "id": "1031ff86...", "full_name": "John Doe",
              "email": "john@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": false}
-
-        Example response (``data`` envelope unwrapped)::
-
-            {"resource": "signer", "id": "signer-id", "full_name": "Example Signer",
-             "email": "signer@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": false}
+             "government_id": null, "has_accepted_terms": false, "language": null}
         """
         validate_email(email)
         target = email.lower()
@@ -205,15 +219,20 @@ class SignerResource(BaseResource):
     def get_self(self, signer_access_code: str) -> dict[str, Any]:
         """``GET /signers/self?signer-access-code={access_code}`` — signer self-view.
 
-        Adds ``has_signature`` / ``has_initial`` flags to the base signer fields.
+        Adds ``has_signature``, ``has_initial``, ``is_signature_reusable`` and
+        this request's ``verification_method`` to the base signer fields.
+        Available before verification, so a signing page can pick its first
+        step. When ``is_signature_reusable`` is false, do not pre-render a
+        stored image. HTTP 400 means a sequential step has not started; 410
+        means the code is closed.
 
         Example response (``data`` envelope unwrapped)::
 
             {"resource": "signer", "id": "1031ff86...", "full_name": "John Doe",
              "email": "john@example.com", "whatsapp_phone_number": null,
-             "government_id": null, "has_accepted_terms": true, "has_signature": true,
-             "has_initial": false, "is_signature_reusable": false,
-             "verification_method": "Email"}
+             "government_id": null, "has_accepted_terms": true, "language": null,
+             "has_signature": true, "has_initial": false,
+             "is_signature_reusable": false, "verification_method": "Email"}
 
         Request body: none.
         """
@@ -298,9 +317,13 @@ class SignerResource(BaseResource):
             {"full_name": "Example Signer", "email": "signer@example.com",
              "has_accepted_terms": true}
 
-        ``email`` may be null. Verification and the signer's current step must
-        permit the request. Certificate signers must first confirm their data;
-        terms acceptance is mandatory for them and recorded for other methods.
+        ``email`` may be null. Certificate signers must first confirm their
+        data; terms acceptance is mandatory for them and recorded for other
+        methods. HTTP 400 carries code ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
+        while verification is not done and ``SignerDataUnconfirmed`` for a
+        certificate signer without confirmed data; a sequential step that has
+        not started is a plain 400. A closed code returns 410.
         """
         query = self._signer_query(signer_access_code)
         return self._call_dict(
@@ -324,6 +347,36 @@ class SignerResource(BaseResource):
         self._call_void(
             "Failed to stop signer reminders",
             lambda: self._http.put("signers/stop-reminders", params=query),
+        )
+
+    def set_language(self, signer_access_code: str, language: str) -> dict[str, Any]:
+        """``PUT /signers/language`` — choose the signer's language.
+
+        Query: ``signer-access-code``. Saves the language of the signing page
+        and the signer's messages; it stays on the signer, so their later
+        requests in the same workspace use it too. Available before
+        verification, so the first screen can offer it. ``language`` is
+        ``pt-BR`` or ``en``; regional variants are accepted (``en-US`` is saved
+        as ``en``); any other value raises :class:`~assinafy.errors.ValidationError`
+        before the request. The choice is the
+        ``language`` of the signer object. HTTP 410 means signer access has
+        closed.
+
+        Example request body (JSON)::
+
+            {"language": "en"}
+
+        Example response (``data`` envelope unwrapped)::
+
+            {"language": "en"}
+        """
+        query = self._signer_query(signer_access_code)
+        lang = self._require_id(language, "Language")
+        if not _LANGUAGE.fullmatch(lang):
+            raise ValidationError('language must be "pt-BR", "en" or a regional variant')
+        return self._call_dict(
+            "Failed to set signer language",
+            lambda: self._http.put("signers/language", params=query, json={"language": lang}),
         )
 
     def verify_email(
@@ -379,12 +432,13 @@ class SignerResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /documents/{document_id}/signers/confirm-data``.
 
-        The current contract accepts ``email``, ``whatsapp_phone_number`` and
-        ``has_accepted_terms``. Send the contact needed by the verification or
+        The API reads ``email``, ``whatsapp_phone_number`` and
+        ``has_accepted_terms`` (``true`` also records terms acceptance) and
+        ignores other keys. Send the contact needed by the verification or
         notification channel; it must match the signer's existing contact, or
         is saved when absent. ``full_name`` and ``government_id`` remain
-        accepted for compatibility with earlier deployments; set identity on
-        workspace signer creation/update for current flows. The access code
+        accepted by the SDK for compatibility with earlier deployments; set
+        identity on workspace signer creation/update instead. The access code
         is sent as the ``signer-access-code`` query parameter. With an envelope
         code, ``document_id`` may name another document of that envelope the
         signer is on, carrying the code's channel verification to it.
@@ -394,7 +448,11 @@ class SignerResource(BaseResource):
             {"email": "signer@example.com", "has_accepted_terms": true}
 
         Success ``data: []`` maps to ``{}``. Older deployments returning a
-        signer object keep that object unchanged. A closed code returns 410.
+        signer object keep that object unchanged. HTTP 400 means a required
+        contact is missing, invalid or not the signer's, or a sequential step
+        has not started; a newly supplied undeliverable email carries code
+        ``InvalidEmail``. HTTP 404 means the code does not reach
+        ``document_id``; a closed code returns 410.
         """
         doc_id = self._path_id(document_id, "Document ID")
         query = self._signer_query(signer_access_code)
@@ -441,15 +499,23 @@ class SignerResource(BaseResource):
         """``POST /signature?signer-access-code=...&type={signature|initial}&reuse=...``.
 
         Uploads the signer's signature (or initials) image. ``content`` is the
-        raw PNG (``image/png``) or JPEG (``image/jpeg``) bytes. Blank or invalid
-        images receive HTTP 400. Both image types are required for collect signing,
-        even without an initials field. The image replaces that type for all this
-        signer's documents; certification uses the image stored at that time.
-        Images over 1000 pixels on a side are scaled to fit, retaining transparency.
-        ``reuse`` sets the signer's
+        raw PNG (``image/png``) or JPEG (``image/jpeg``) bytes. Both image types
+        are required for collect signing, even without an initials field. One
+        image per type is stored on the signer and serves all their documents:
+        an upload replaces it for what is signed next, while a completed
+        signature keeps the images it was made with, so documents already
+        signed do not change. Images over 1000 pixels on a side are scaled to
+        fit, retaining transparency. ``reuse`` sets the signer's
         ``is_signature_reusable`` flag when given; omit it to leave the flag
         unchanged. Success is ``None``; the API returns ``data: []``. Legacy
         envelopes containing only ``status`` and ``message`` also work.
+
+        HTTP 400 carries code ``SignatureImageInvalid`` (not a PNG or JPEG
+        file), ``SignatureImageBlank``, ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``, or
+        for a certificate signer ``SignerDataUnconfirmed`` or
+        ``TermsNotAccepted``; a sequential step that has not started is a plain
+        400. A closed code returns 410.
         """
         _assert_signature_type(signature_type)
         if not isinstance(content, (bytes, bytearray, memoryview)) or not content:
@@ -476,8 +542,9 @@ class SignerResource(BaseResource):
     ) -> bytes:
         """``GET /signature/{type}?signer-access-code=...`` — download signature bytes.
 
-        ``signature_type`` is ``signature`` or ``initial``. Returns the raw
-        image bytes.
+        ``signature_type`` is ``signature`` or ``initial``. Returns the raw image
+        bytes of the signer's stored image. HTTP 404 is an error; a closed
+        code returns 410.
 
         Request body: none.
         """

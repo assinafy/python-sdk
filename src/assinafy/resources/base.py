@@ -102,7 +102,7 @@ class BaseResource:
         def run() -> Any:
             response = request_fn()
             response.raise_for_status()
-            return handle_assinafy_response(response.json())
+            return _unwrap(response)
 
         return self._guard(label, run)
 
@@ -146,7 +146,7 @@ class BaseResource:
             response = request_fn()
             response.raise_for_status()
             try:
-                handle_assinafy_response(response.json())
+                _unwrap(response)
             except ValueError:
                 pass
 
@@ -164,7 +164,7 @@ class BaseResource:
         def run() -> dict[str, Any]:
             response = request_fn()
             response.raise_for_status()
-            unwrapped = handle_assinafy_response(response.json())
+            unwrapped = _unwrap(response)
             if isinstance(unwrapped, list):
                 data = unwrapped
             elif isinstance(unwrapped, dict) and isinstance(unwrapped.get("data"), list):
@@ -190,6 +190,12 @@ class BaseResource:
         if not isinstance(result, list):
             raise AssinafyError(f"{label}: API returned a non-list payload", {"response": result})
         return result
+
+
+def _unwrap(response: httpx.Response) -> Any:
+    return handle_assinafy_response(
+        response.json(), http_status=response.status_code, headers=response.headers
+    )
 
 
 def _parse_pagination_meta(headers: Any) -> dict[str, int] | None:

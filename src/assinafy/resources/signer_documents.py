@@ -52,7 +52,8 @@ class SignerDocumentResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"resource": "document", "id": "document-id", "account_id": "account-id",
-             "template_id": null, "name": "contract.pdf", "status": "metadata_ready",
+             "template_id": null, "team_id": null, "name": "contract.pdf",
+             "status": "metadata_ready",
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
@@ -90,15 +91,23 @@ class SignerDocumentResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /signers/{signer_id}/documents?signer-access-code=...``.
 
-        ``params`` accepts ``page``, ``per_page`` and ``envelope_id`` to filter
-        one envelope. Other
+        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
+        default, at most 50) and ``envelope_id`` to filter one envelope. Other
         keys are forwarded for deployment compatibility. The signer access code
         is required and is the only credential sent; an invalid code returns
         401. Use :meth:`list_as_workspace` to list with the workspace API key or
         bearer token instead.
         ``signer_id`` must be the code's signer (otherwise HTTP 403). Only
-        documents whose signing step has been reached are listed, and their
-        assignments omit ``signing_urls``.
+        documents whose signing step has been reached are listed (for an
+        envelope code, only that envelope's). Their assignments omit
+        ``signing_urls``, carry only this signer's ``items`` and null the
+        contact fields of other signers and copy receivers.
+        HTTP 400 carries code ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
+        while verification is not done, and ``SignerDataUnconfirmed`` or
+        ``TermsNotAccepted`` for a certificate signer who has not confirmed
+        their data or accepted the terms; a sequential
+        step that has not started is a plain 400. A closed code returns 410.
         Returns ``{"data": [Document, ...], "meta": {...}}`` where each item
         has the complete :class:`~assinafy.resources.documents.DocumentResource`
         shape and ``meta`` contains the four documented pagination integers.
@@ -108,7 +117,8 @@ class SignerDocumentResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"data": [{"resource": "document", "id": "document-id", "account_id": "account-id",
-             "template_id": null, "name": "contract.pdf", "status": "metadata_ready",
+             "template_id": null, "team_id": null, "name": "contract.pdf",
+             "status": "metadata_ready",
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
@@ -131,7 +141,9 @@ class SignerDocumentResource(BaseResource):
         Lists the documents of a signer that belongs to the client's workspace,
         authenticated with the configured API key or bearer token. No signer
         access code is sent; ``params`` must not contain one. ``params`` accepts
-        ``page``, ``per_page`` (sent as ``per-page``) and ``envelope_id`` keys.
+        ``page``, ``per_page`` (sent as ``per-page``; 20 by default, at most 50)
+        and ``envelope_id`` keys. HTTP 404 means the signer is not in the
+        workspace.
         Returns the same ``{"data": [Document, ...], "meta": {...}}`` shape as
         :meth:`list`.
 
@@ -141,7 +153,7 @@ class SignerDocumentResource(BaseResource):
 
             {"data": [{"resource": "document", "id": "document-id",
               "account_id": "account-id", "name": "contract.pdf",
-              "template_id": null, "status": "metadata_ready",
+              "template_id": null, "team_id": null, "status": "metadata_ready",
               "artifacts": {"original": "https://api.example/document/original"},
               "is_closed": false, "signing_url": "https://app.example/sign/document-id",
               "decline_reason": null, "declined_by": null, "tags": [],
@@ -191,15 +203,18 @@ class SignerDocumentResource(BaseResource):
         item has the complete
         :class:`~assinafy.resources.documents.DocumentResource` shape.
         ``signer_id`` must match the access code's signer (HTTP 403 otherwise).
-        Only reached signing steps are included; ``signing_urls`` are omitted
-        from each assignment.
+        Only reached signing steps are included (for an envelope code, only
+        that envelope's documents); ``signing_urls`` are omitted from each
+        assignment. HTTP 400 carries the same verification, data-confirmation
+        and terms codes as :meth:`list`; a closed code returns 410.
 
         Request body: none.
 
         Example response (``data`` envelope unwrapped)::
 
             {"data": [{"resource": "document", "id": "document-id", "account_id": "account-id",
-             "template_id": null, "name": "contract.pdf", "status": "metadata_ready",
+             "template_id": null, "team_id": null, "name": "contract.pdf",
+             "status": "metadata_ready",
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
@@ -225,7 +240,8 @@ class SignerDocumentResource(BaseResource):
         workspace, authenticated with the configured API key or bearer token;
         no signer access code is sent. ``search`` is an optional partial-match
         term; ``envelope_id`` optionally filters one envelope. Returns the same
-        ``{"data": [Document, ...]}`` shape as :meth:`search`.
+        ``{"data": [Document, ...]}`` shape as :meth:`search`. HTTP 404 means
+        the signer is not in the workspace.
 
         Request body: none.
 
@@ -233,7 +249,7 @@ class SignerDocumentResource(BaseResource):
 
             {"data": [{"resource": "document", "id": "document-id",
               "account_id": "account-id", "name": "contract.pdf",
-              "template_id": null, "status": "metadata_ready",
+              "template_id": null, "team_id": null, "status": "metadata_ready",
               "artifacts": {"original": "https://api.example/document/original"},
               "is_closed": false, "signing_url": "https://app.example/sign/document-id",
               "decline_reason": null, "declined_by": null, "tags": [],
@@ -262,9 +278,16 @@ class SignerDocumentResource(BaseResource):
         """``PUT /signers/documents/sign-multiple?signer-access-code=...``.
 
         Signs several virtual documents in one call. Each must be pending
-        signature and ready for this signer at the current signing step.
-        Invalid document state or method returns HTTP 400; unknown document
-        IDs return HTTP 404.
+        signature and ready for this signer at the current signing step; an
+        envelope code signs only that envelope's documents. A listed document
+        the signer already signed is left as it is. Invalid document state or
+        method returns HTTP 400; unknown document IDs return HTTP 404 and a
+        closed code 410. A 400 a client can act on carries code
+        ``SignerDataUnconfirmed``, ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``,
+        ``TermsNotAccepted`` (certificate signer) or
+        ``DigitalCertificateRequired`` (the signer signs with a certificate on
+        the signing page, never through this route).
 
         Example request body (JSON)::
 
@@ -292,7 +315,16 @@ class SignerDocumentResource(BaseResource):
     ) -> None:
         """``PUT /signers/documents/decline-multiple?signer-access-code=...``.
 
-        Declines several documents in one call with a shared reason (maximum 2000 characters).
+        Declines several documents in one call with a shared reason (maximum
+        2000 characters). Each must be this signer's, pending signature and at
+        a reached signing step; an envelope code declines only that envelope's
+        documents. On a refusal nothing is declined: unknown document IDs
+        return HTTP 404 and a closed code 410.
+        HTTP 400 carries code ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
+        while verification is not done, and ``SignerDataUnconfirmed`` or
+        ``TermsNotAccepted`` for a certificate signer who has not confirmed
+        their data or accepted the terms.
 
         Example request body (JSON)::
 
@@ -323,18 +355,25 @@ class SignerDocumentResource(BaseResource):
     ) -> bytes:
         """``GET /signers/{signer_id}/documents/{document_id}/download/{artifact}``.
 
-        The current API serves only ``artifact_name="original"`` with the
-        signer's access code while signing is open; other artifacts return
-        HTTP 403, and a closed code returns 410. Workspace credentials are
-        never sent. Without a code, legacy links redirect to the expired-link
-        page (302), surfaced as :class:`~assinafy.errors.ApiError`; the SDK does
-        not follow it and return HTML as a PDF.
+        Downloads the original of a document the signer still has to sign.
+        The API serves only ``artifact_name="original"`` with the signer's
+        access code, so with a code the SDK raises
+        :class:`~assinafy.errors.ValidationError` for any other artifact before
+        sending anything. Pass the code and ``"original"`` explicitly: the
+        ``"certificated"`` default is historical and is refused with a code.
+        HTTP 404 means the code does not reach that signer or document, 400 a
+        sequential step that has not started, and 410 a closed code. Workspace
+        credentials are never sent. Returns raw PDF bytes.
 
-        The optional code and historical ``"certificated"`` default remain for
-        compatibility with older deployments. For current signing flows pass
-        a code and ``"original"`` explicitly. For the signed copy use
+        The signed copy is never downloaded with an access code: use
         :meth:`request_certified_copy` and :meth:`download_certified_copy` with
-        the token delivered to the signer. Returns raw PDF bytes.
+        the token delivered to the signer.
+
+        The optional code remains for callers written against earlier
+        releases. Without one the request is sent unchanged for any known
+        artifact, and the API redirects (302) to the expired-link page; the
+        SDK does not follow it, and surfaces it as
+        :class:`~assinafy.errors.ApiError` rather than returning HTML as a PDF.
 
         Request body: none.
         """
@@ -344,6 +383,11 @@ class SignerDocumentResource(BaseResource):
         if artifact not in DOCUMENT_ARTIFACT_NAMES:
             raise ValidationError(f"Unknown document artifact: {artifact}")
         query = {} if signer_access_code is None else self._signer_query(signer_access_code)
+        if query and artifact != "original":
+            raise ValidationError(
+                "A signer access code downloads only the original; "
+                "use request_certified_copy() for the signed document"
+            )
         return self._call_binary(
             "Failed to download signer document",
             lambda: self._http.get(
@@ -400,8 +444,16 @@ class SignerDocumentResource(BaseResource):
 
         The link lasts 30 minutes. Email allows one send per two minutes and
         ten per 24 hours; WhatsApp allows one resend per signature request.
-        HTTP 429 enforces these limits; 409 means the signer/document is not
-        ready or there is no recorded contact. No automatic retries.
+        HTTP 429 enforces these limits; 409 means the signer has not signed,
+        the document is not certified yet or there is no recorded contact; 404
+        means ``document_id`` is outside the code's envelope or not the
+        signer's. A 500 means the message was not sent and no allowance was
+        used. No automatic retries.
+        HTTP 400 carries code ``EmailVerificationRequired``,
+        ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
+        while verification is not done, and ``SignerDataUnconfirmed`` or
+        ``TermsNotAccepted`` for a certificate signer who has not confirmed
+        their data or accepted the terms.
         """
         query = self._signer_query(signer_access_code)
         body = (

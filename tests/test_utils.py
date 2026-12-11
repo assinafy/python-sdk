@@ -207,3 +207,48 @@ def test_datetime_accepts_any_fraction_length_on_every_python(value: str) -> Non
     from assinafy.utils import validate_datetime
 
     validate_datetime(value, "updated_at")
+
+
+def test_api_error_exposes_the_www_authenticate_challenge() -> None:
+    err = ApiError.from_response(
+        403,
+        {"status": 403, "code": "InsufficientScope", "data": None},
+        headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="teams:read"'},
+    )
+    assert err.code == "InsufficientScope"
+    assert err.www_authenticate is not None and "teams:read" in err.www_authenticate
+    assert ApiError("x", 400).www_authenticate is None
+
+
+@pytest.mark.parametrize(
+    ("status", "http_status", "expected"),
+    [("400", 200, 400), (True, 409, 409), (None, 200, 500), ("ok", 200, 500)],
+)
+def test_a_malformed_envelope_status_still_raises_with_an_integer_code(
+    status: object, http_status: int, expected: int
+) -> None:
+    with pytest.raises(ApiError) as excinfo:
+        handle_assinafy_response({"status": status, "data": None}, http_status=http_status)
+    assert excinfo.value.status_code == expected
+
+
+def test_an_error_envelope_on_http_200_raises_through_the_client() -> None:
+    from tests.conftest import recording_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {"status": "400", "code": "DocumentAssigned", "message": "refused", "data": []}
+        return httpx.Response(200, json=body, headers={"X-Rate-Limit-Remaining": "7"})
+
+    with recording_client({}, []) as client:
+        client._http._transport = httpx.MockTransport(handler)
+        with pytest.raises(ApiError) as excinfo:
+            client.documents.delete("doc-1")
+    assert (excinfo.value.status_code, excinfo.value.code) == (400, "DocumentAssigned")
+    assert excinfo.value.rate_limit_remaining == 7
+
+
+def test_a_digit_string_success_status_returns_the_data() -> None:
+    assert handle_assinafy_response({"status": "200", "data": {"id": "1"}}) == {"id": "1"}
+    with pytest.raises(ApiError) as excinfo:
+        handle_assinafy_response({"status": "9" * 5000, "data": None}, http_status=200)
+    assert excinfo.value.status_code == 500

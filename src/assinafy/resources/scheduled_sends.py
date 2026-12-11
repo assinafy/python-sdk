@@ -35,8 +35,11 @@ class ScheduledSendResource(BaseResource):
     On a free plan whose daily signer email limit has no room when the send is
     due, it stays ``pending`` with ``next_attempt_at`` set to when it is tried
     again (``send_at`` is unchanged), for up to 7 days after ``send_at``, after
-    which it fails. Free workspaces schedule assignments for at most three
-    signers (``403`` ``FreePlanSignerLimit``).
+    which it fails. Only a workspace on an active paid plan or a contract
+    schedules: any other gets ``403`` ``PlanRestricted`` once the request passes
+    its other checks, which include the free workspace's signer limit (``403``
+    ``FreePlanSignerLimit``). A send kept before the workspace left its plan
+    still goes, and can still be listed, cancelled or sent now.
     """
 
     def create_assignment(self, document_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -46,16 +49,23 @@ class ScheduledSendResource(BaseResource):
 
             {"send_at": "2026-12-01T12:00:00Z", "method": "virtual",
              "signers": [{"id": "signer-id", "sign_as": "Witness"}],
-             "message": "Please sign", "expires_at": null,
-             "copy_receivers": [], "max_total_credits": 0}
+             "message": "Please sign", "expires_at": "2026-12-31T23:59:59Z",
+             "copy_receiver_ids": [], "reminder": "weekly",
+             "max_total_credits": 0}
 
-        Collect uses entries as documented by assignments.create(). send_at is
-        an ISO datetime (no offset means UTC) or integer Unix seconds. Returns
-        the scheduled-send object documented on this class. No Idempotency-Key.
+        Collect uses entries as documented by assignments.create(), but at
+        least one signer is always required here. send_at is an ISO datetime
+        (no offset means UTC) or integer Unix seconds. Each signer must be a
+        contact of the workspace: ``404`` otherwise, as for a document outside
+        the workspace or the scheduling member's teams. ``400`` when the
+        document already has an assignment or a pending send. Returns the
+        scheduled-send object documented on this class. No Idempotency-Key.
         """
         doc_id = self._path_id(document_id, "Document ID")
         send_at, request = _split_payload(payload)
         body = {**build_assignment_payload(request), "send_at": send_at}
+        if not body.get("signers"):
+            raise ValidationError("Scheduled assignments require at least one signer")
         return self._call_dict(
             "Failed to schedule assignment",
             lambda: self._http.post(f"documents/{doc_id}/scheduled-sends", json=body),
@@ -72,9 +82,10 @@ class ScheduledSendResource(BaseResource):
              "signers": [{"id": "signer-id"}],
              "documents": [{"id": "document-id", "signer_ids": ["signer-id"]}]}
 
-        Optional message, max_total_credits, per-document expiration, copies and
-        collect entries follow envelopes.create(). Returns the scheduled-send
-        object documented on this class with type=envelope. Requires Envelopes.
+        Optional message, reminder, max_total_credits, per-document expiration,
+        copies and collect entries follow envelopes.create(). Returns the
+        scheduled-send object documented on this class with type=envelope.
+        Requires the Envelopes feature, when scheduled and again when sent.
         No Idempotency-Key is read: every call schedules a separate send.
         """
         acc_id = self._account_id(account_id)
@@ -90,7 +101,8 @@ class ScheduledSendResource(BaseResource):
     ) -> dict[str, Any]:
         """GET /accounts/{accountId}/scheduled-sends; no body.
 
-        Query: page, per_page (wire: per-page, default 20), document_id. Returns
+        Query: page, per_page (wire: per-page, default 20, at most 50),
+        document_id. Returns
         {"data": [scheduled-send objects], "meta": {"current_page": 1,
         "per_page": 20, "total": 1, "last_page": 1}} using pagination headers.
         Includes every status, newest first. OAuth needs documents:write.

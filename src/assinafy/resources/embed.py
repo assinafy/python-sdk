@@ -17,8 +17,10 @@ class EmbedResource(BaseResource):
         """``POST /embed/sessions/{token}/exchange`` — consume an embed token once.
 
         The 64-character token from the embed URL is the credential. No workspace
-        API key or bearer token is sent. It is consumed even on a ``409`` refusal;
-        expired, unknown and already-used tokens receive ``410``. Never retry an
+        API key or bearer token is sent. It is consumed even on a ``409`` refusal
+        (``already_signed``, ``document_not_ready``, ``document_unavailable``);
+        expired, unknown and already-used tokens receive ``410``
+        (``embed_session_invalid``). Never retry an
         ambiguous network failure, log the token or persist the returned access code
         in browser storage.
 

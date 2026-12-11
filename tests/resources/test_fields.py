@@ -152,12 +152,27 @@ class TestFieldResource:
             resource.validate_multiple([{"field_id": "field-1", "value": "x"}], code)
         assert http.last_url == ""
 
-    def test_validate_multiple_requires_at_least_one_value(self) -> None:
+    def test_validate_multiple_checks_each_item(self) -> None:
         resource = FieldResource(MockHttp(), "acc")
-        with pytest.raises(ValidationError, match="field value"):
-            resource.validate_multiple([], "code")
-        with pytest.raises(ValidationError, match="field value"):
+        with pytest.raises(ValidationError, match="must be a list"):
+            resource.validate_multiple("field-1", "code")  # type: ignore[arg-type]
+        with pytest.raises(ValidationError, match="field_id and value"):
             resource.validate_multiple_as_workspace([{"field_id": "field-1"}])
+
+    def test_validate_multiple_forwards_an_empty_list(self) -> None:
+        class ListHttp(MockHttp):
+            def post(self, url: str, **kwargs: object) -> object:
+                super().post(url, **kwargs)
+                return make_response(make_envelope([]))
+
+        http = ListHttp()
+        assert FieldResource(http, "acc").validate_multiple_as_workspace([]) == []
+        assert http.last_kwargs["json"] == []
+
+    @pytest.mark.parametrize("field_type", ["signature", "initial", "signatureDate"])
+    def test_create_refuses_built_in_types(self, field_type: str) -> None:
+        with pytest.raises(ValidationError, match="cannot be created"):
+            FieldResource(MockHttp(), "acc").create({"type": field_type, "name": "x"})
 
     def test_list_types_hits_global_endpoint(self) -> None:
         http = MockHttp()

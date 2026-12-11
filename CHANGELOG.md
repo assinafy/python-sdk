@@ -2,6 +2,71 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.6.0] - 2026-12-11
+
+### Added
+
+- `client.teams` (`TeamResource`) lists, creates, updates and deletes teams,
+  moves a team's documents and envelopes, adds and removes members, and reads or
+  sets each member's credential reach.
+- `documents.upload(..., team_id=...)`, the template-document option `team_id`,
+  `documents.move_to_team()` and `envelopes.move_to_team()` file documents and
+  envelopes under a team or none.
+- `documents.delete(..., unassigned_only=True)` deletes a document only while it
+  has never been sent.
+- `accounts.customer()` and `accounts.update_customer()` read and change the
+  workspace's billing identity.
+- `signers.set_language()` sets the language of a signer's later messages with
+  the signer access code alone.
+- `reminder` (`"daily"`, `"weekly"` or `None`) on assignments, envelopes,
+  scheduled sends and envelope estimates, with the `ReminderFrequency` type.
+- `ApiError.www_authenticate` exposes the `WWW-Authenticate` challenge, which
+  names the missing scope on an `InsufficientScope` refusal.
+- `OAuthScope` includes `teams:read` and `teams:write`; `WebhookEventType`
+  includes `signature_request_delivered` and `signature_request_opened`;
+  `TeamVisibility` names the two team visibilities.
+
+### Changed
+
+- Assignments send copy receivers as `copy_receiver_ids`. The `copy_receivers`
+  key remains accepted and is sent under the new name; giving both is refused.
+- Assignment and envelope signers may be listed once each, compared ignoring
+  letter case and surrounding spaces; `notification_methods` may be empty for
+  the API to infer; and a `collect` assignment may omit `signers`, inferring
+  them from its placed fields.
+- Cost estimates accept signer `step` and `embedded` and leave them out of the
+  priced descriptors.
+- `fields.validate_multiple()` forwards an empty list; `fields.create()` refuses
+  the built-in `signature`, `initial` and `signatureDate` types.
+- Webhook endpoint `name` may be an empty string; `events` refuses
+  `webhook_test`, which is sent only by `test_endpoint()`.
+- With a signer access code, `signer_documents.download()` accepts only the
+  `original` artifact: `download(signer_id, document_id, code)` must now pass
+  `"original"`, and other artifacts raise `ValidationError` (previously the API's
+  403 `ApiError`) pointing to the certified-copy methods.
+- Contract metadata values accept any text within their length limits, and
+  `counterparty_name` is refused locally only when it holds an HTML tag.
+- `tags.update()` omits a `None` name; `accounts.update_notification_policy()`
+  refuses a body with nothing to change.
+
+### Fixed
+
+- Copy receivers given to `assignments.create()`, scheduled assignments and
+  `upload_and_request_signatures()` reach the API under its published key.
+- `webhooks.register()` applies the default events and activation when the
+  workspace has no endpoint yet.
+- A malformed envelope `status` still raises, with an integer `status_code`,
+  and error envelopes carry the response's rate-limit headers.
+- OAuth discovery refuses a document whose `issuer` or `resource` names another
+  origin.
+
+### Security
+
+- Raw client requests to `PUT /signers/language` omit configured workspace
+  credentials.
+- Credential scoping recognises credential-free routes written with trailing or
+  repeated slashes or with dot segments, percent-encoded ones included.
+
 ## [2.5.0] - 2026-12-08
 
 ### Added

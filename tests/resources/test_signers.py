@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
+
+import httpx
 import pytest
 
 from assinafy.errors import ApiError, AssinafyError, ValidationError
 from assinafy.resources.signers import SignerResource
-from tests.conftest import MockResponse, make_envelope, make_response
+from tests.conftest import MockResponse, make_envelope, make_response, recording_client
 
 
 class MockHttp:
@@ -444,3 +447,37 @@ def test_upload_signature_accepts_jpeg() -> None:
     SignerResource(http).upload_signature("code", b"\xff\xd8\xff", content_type="image/jpeg")
     assert http.last_url == "signature"
     assert http.last_kwargs["headers"] == {"Content-Type": "image/jpeg"}
+
+
+def test_set_language_uses_only_the_signer_code() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"language": "en"}, seen) as client:
+        assert client.signers.set_language("access-code", "en-US") == {"language": "en"}
+    request = seen[0]
+    assert (request.method, request.url.path) == ("PUT", "/v1/signers/language")
+    assert request.url.params["signer-access-code"] == "access-code"
+    assert json.loads(request.content) == {"language": "en-US"}
+    assert "X-Api-Key" not in request.headers
+
+
+@pytest.mark.parametrize(
+    ("code", "language"), [(" ", "en"), ("code", ""), ("code", None), ("code", "fr"), ("code", "e")]
+)
+def test_set_language_validates_before_sending(code: str, language: object) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client, pytest.raises(ValidationError):
+        client.signers.set_language(code, language)  # type: ignore[arg-type]
+    assert seen == []
+
+
+@pytest.mark.parametrize("language", ["pt-BR", "en", "en-US", "PT-br"])
+def test_set_language_accepts_portuguese_and_english_variants(language: str) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"language": "en"}, seen) as client:
+        client.signers.set_language("code", language)
+    assert json.loads(seen[0].content) == {"language": language}
+
+
+def test_set_language_refuses_non_ascii_lookalikes() -> None:
+    with recording_client({}, []) as client, pytest.raises(ValidationError, match="language"):
+        client.signers.set_language("code", "en-\u017f\u017f")

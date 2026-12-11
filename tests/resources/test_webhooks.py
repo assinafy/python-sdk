@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from assinafy.errors import ValidationError
 from assinafy.resources.webhooks import WebhookResource
-from tests.conftest import MockResponse, make_envelope, make_response
+from tests.conftest import MockResponse, make_envelope, make_response, recording_client
 
 
 class TestWebhookResource:
@@ -339,7 +341,6 @@ class TestWebhookEndpoints:
                 "events": [],
                 "signing_enabled": "yes",
             },
-            {"url": "https://example.com", "email": "ops@example.com", "events": [], "name": " "},
         ],
     )
     def test_create_endpoint_rejects_invalid_bodies_before_sending(
@@ -468,3 +469,38 @@ def test_rotation_missing_secret_and_test_endpoint_response() -> None:
     assert http.calls[-1] == ("POST", "accounts/other/webhooks/endpoints/ep1/test", None)
     with pytest.raises(ValidationError):
         resource.test_endpoint("../other")
+
+
+def test_register_uses_defaults_when_no_endpoint_exists() -> None:
+    seen: list[httpx.Request] = []
+    empty = {"url": None, "email": None, "events": [], "is_active": False, "updated_at": None}
+    with recording_client(empty, seen) as client:
+        client.webhooks.register({"url": "https://example.com/hook", "email": "ops@example.com"})
+    body = json.loads(seen[1].content)
+    assert body["is_active"] is True
+    assert body["events"]
+
+
+def test_endpoint_events_cannot_include_webhook_test() -> None:
+    with recording_client({}, []) as client, pytest.raises(ValidationError, match="webhook_test"):
+        client.webhooks.create_endpoint(
+            {"url": "https://example.com", "email": "ops@example.com", "events": ["webhook_test"]}
+        )
+
+
+def test_endpoint_name_may_be_cleared() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "ep-1"}, seen) as client:
+        client.webhooks.update_endpoint("ep-1", {"name": ""})
+    assert json.loads(seen[0].content) == {"name": ""}
+
+
+def test_event_type_literal_matches_the_subscribable_events() -> None:
+    from typing import get_args
+
+    from assinafy import WebhookEventType
+
+    events = get_args(WebhookEventType)
+    assert len(events) == len(set(events)) == 37
+    assert {"signature_request_delivered", "signature_request_opened"} <= set(events)
+    assert "webhook_test" not in events

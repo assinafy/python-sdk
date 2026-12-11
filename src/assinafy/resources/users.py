@@ -19,8 +19,8 @@ class UserResource(BaseResource):
 
         {"id": "user-id", "name": "Example User", "email": "user@example.com",
          "telephone": null, "government_id": null, "is_email_verified": true,
-         "has_accepted_terms": true, "created_at": "2026-06-03T03:54:16Z",
-         "to_be_deleted_at": null}
+         "has_accepted_terms": true, "language": "en",
+         "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null}
     """
 
     def me(self) -> dict[str, Any]:
@@ -28,7 +28,8 @@ class UserResource(BaseResource):
 
         OpenAPI documents a direct user object containing ``id``, ``name``,
         ``email``, nullable ``telephone`` / ``government_id``, verification and
-        terms flags, ``created_at``, and nullable ``to_be_deleted_at``. The live
+        terms flags, nullable ``language``, ``created_at``, and nullable
+        ``to_be_deleted_at``. The live
         API may wrap that user beside ``accounts``; this method preserves the
         returned data shape without discarding either representation.
 
@@ -39,8 +40,10 @@ class UserResource(BaseResource):
 
             {"id": "user-id", "name": "Example User", "email": "user@example.com",
              "telephone": null, "government_id": null, "is_email_verified": true,
-             "has_accepted_terms": true, "created_at": "2026-06-03T03:54:16Z",
-             "to_be_deleted_at": null}
+             "has_accepted_terms": true, "language": "en",
+             "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null}
+
+        ``language`` is ``"pt-BR"``, ``"en"`` or null until the user chooses one.
         """
         return self._call_dict("Failed to fetch current user", lambda: self._http.get("users/self"))
 

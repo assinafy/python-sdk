@@ -18,7 +18,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
-from ..errors import ApiError, ValidationError
+from ..errors import ApiError, AssinafyError, ValidationError
 from ..types import OAUTH_TOKEN_TYPE_HINTS, Logger, OAuthScope, OAuthTokenTypeHint
 from .base import BaseResource
 
@@ -609,7 +609,8 @@ class OAuthResource(BaseResource):
              "authorization_servers": ["https://auth.assinafy.com.br"],
              "scopes_supported": ["documents:read", "documents:write",
                                   "templates:read", "templates:write",
-                                  "account:read", "webhooks:write", "openid",
+                                  "account:read", "webhooks:write",
+                                  "teams:read", "teams:write", "openid",
                                   "profile", "email"],
              "bearer_methods_supported": ["header"]}
 
@@ -619,8 +620,9 @@ class OAuthResource(BaseResource):
 
         Raises:
             ApiError: When the deployment does not serve OAuth metadata.
+            AssinafyError: When the document names another ``resource``.
         """
-        return self._metadata(self._api_origin(), PROTECTED_RESOURCE_METADATA_PATH)
+        return self._metadata(self._api_origin(), PROTECTED_RESOURCE_METADATA_PATH, "resource")
 
     def authorization_server_metadata(self, issuer: str | None = None) -> dict[str, Any]:
         """``GET {issuer}/.well-known/oauth-authorization-server``.
@@ -643,7 +645,8 @@ class OAuthResource(BaseResource):
              "jwks_uri": "https://auth.assinafy.com.br/.well-known/jwks.json",
              "scopes_supported": ["documents:read", "documents:write",
                                   "templates:read", "templates:write",
-                                  "account:read", "webhooks:write", "openid",
+                                  "account:read", "webhooks:write",
+                                  "teams:read", "teams:write", "openid",
                                   "profile", "email", "offline_access"],
              "response_types_supported": ["code"],
              "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -663,9 +666,10 @@ class OAuthResource(BaseResource):
         Raises:
             ValidationError: On a non-HTTPS issuer.
             ApiError: When the issuer does not serve the document.
+            AssinafyError: When the document names another ``issuer``.
         """
         origin = _https_origin(DEFAULT_ISSUER if issuer is None else issuer, "OAuth issuer")
-        return self._metadata(origin, AUTHORIZATION_SERVER_METADATA_PATH)
+        return self._metadata(origin, AUTHORIZATION_SERVER_METADATA_PATH, "issuer")
 
     # ------------------------------------------------------------------
     # Internals
@@ -696,18 +700,23 @@ class OAuthResource(BaseResource):
             body["client_secret"] = self._client_secret
         return body
 
-    def _metadata(self, origin: str, path: str) -> dict[str, Any]:
+    def _metadata(self, origin: str, path: str, identity: str) -> dict[str, Any]:
         """Fetch a discovery document from an origin's root, above the ``/v1`` prefix.
 
         The absolute URL takes the request outside the client's base path, which
         is exactly what makes
         :meth:`~assinafy.client.AssinafyClient._prepare_request` strip the
-        workspace credentials before it leaves.
+        workspace credentials before it leaves. RFC 8414 §3.3 and RFC 9728 §3.3
+        require the document's ``issuer`` / ``resource`` to equal the origin it
+        was fetched for; a mismatch raises :class:`AssinafyError`.
         """
-        return self._call_dict(
+        document = self._call_dict(
             "Failed to fetch OAuth metadata",
             lambda: self._http.get(f"{origin}/{path}"),
         )
+        if document.get(identity) != origin:
+            raise AssinafyError(f"OAuth metadata {identity} does not match {origin}")
+        return document
 
     def _api_origin(self) -> str:
         """This API's origin — the configured base URL without its path."""

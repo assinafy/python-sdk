@@ -28,14 +28,22 @@ class ApiError(AssinafyError):
     Attributes:
         status_code: HTTP status code (or the documented envelope ``status``).
         response_data: Parsed JSON body, when available.
-        code: The refusal ``code`` a client can act on (``PlanRestricted``,
-            ``InsufficientScope``, ``DocumentNotReady``, ``DocumentClosed``,
-            ``TagInUse``, ``SignerDataUnconfirmed``, ``ContractChanged``...), or
-            ``None`` when the body carries only ``message``.
+        code: The refusal ``code`` a client can act on, or ``None`` when the
+            body carries only ``message``. ``400``: ``SignerDataUnconfirmed``,
+            ``DigitalCertificateRequired``, ``EmailVerificationRequired``,
+            ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``,
+            ``TermsNotAccepted``, ``SignatureImageInvalid``,
+            ``SignatureImageBlank``, ``SignatureMissing``, ``InitialsMissing``.
+            ``403``: ``PlanRestricted``, ``InactiveWorkspaceMember``,
+            ``InsufficientScope``. ``409``: ``DocumentNotReady``,
+            ``DocumentClosed``, ``TagInUse``, ``SubscriptionChanged``,
+            ``ContractChanged``, ``PaymentPending``...
         errors: Per-field entries of a field ``400``, each
             ``{"field": "full_name", "code": "Required", "message": "..."}``
             (``code`` is ``Required``, ``UnknownField`` or ``Invalid``; contract
-            endpoints have their own); empty otherwise.
+            endpoints have their own); empty otherwise. ``field`` uses a dot
+            for a nested field (``address.line1``) and is ``None`` when the
+            request as a whole is refused.
         rate_limit_limit: ``X-Rate-Limit-Limit`` — requests allowed in the
             current window, or ``None`` when the header is absent.
         rate_limit_remaining: ``X-Rate-Limit-Remaining`` — requests left in the
@@ -44,6 +52,9 @@ class ApiError(AssinafyError):
             resets, or ``None``.
         retry_after: ``Retry-After`` — seconds to wait before retrying, sent
             with ``429 Too Many Requests``; ``None`` when absent.
+        www_authenticate: The raw ``WWW-Authenticate`` challenge, or ``None``.
+            On ``403`` ``InsufficientScope`` it names the missing OAuth scope
+            to request when the user reconnects.
 
     Example::
 
@@ -80,6 +91,7 @@ class ApiError(AssinafyError):
         self.rate_limit_remaining = _int_header(headers, "x-rate-limit-remaining")
         self.rate_limit_reset = _int_header(headers, "x-rate-limit-reset")
         self.retry_after = _int_header(headers, "retry-after")
+        self.www_authenticate = _header(headers, "www-authenticate")
 
     @classmethod
     def from_response(
@@ -106,11 +118,17 @@ class ApiError(AssinafyError):
         return cls(message, status_code, response_data, headers=headers)
 
 
-def _int_header(headers: Mapping[str, str] | None, name: str) -> int | None:
-    """Read a non-negative integer header, or ``None`` when absent or malformed."""
+def _header(headers: Mapping[str, str] | None, name: str) -> str | None:
+    """Read a header case-insensitively, or ``None`` when absent or blank."""
     if headers is None:
         return None
     value = next((v.strip() for k, v in headers.items() if k.lower() == name), "")
+    return value or None
+
+
+def _int_header(headers: Mapping[str, str] | None, name: str) -> int | None:
+    """Read a non-negative integer header, or ``None`` when absent or malformed."""
+    value = _header(headers, name) or ""
     if not value.isascii() or not value.isdigit():
         return None
     try:

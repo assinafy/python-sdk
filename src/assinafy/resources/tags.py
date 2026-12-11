@@ -28,8 +28,8 @@ class TagResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"data": [
-                {"id": "1031f654...", "name": "Contracts", "color": null,
-                 "created_at": "2026-06-05T16:33:35Z",
+                {"resource": "tag", "id": "1031f654...", "name": "Contracts",
+                 "color": null, "created_at": "2026-06-05T16:33:35Z",
                  "updated_at": "2026-06-05T16:33:35Z"}
              ],
              "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
@@ -54,6 +54,8 @@ class TagResource(BaseResource):
 
         ``payload`` requires ``name`` (maximum 64 characters) and may include
         ``color`` as a 6-character hex value, with or without a leading ``#``.
+        Names are unique per workspace, case-insensitively; a collision answers
+        ``409``.
 
         Example request body (JSON)::
 
@@ -80,8 +82,9 @@ class TagResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}/tags/{tag_id}`` — update name/color.
 
-        Passing ``{"color": None}`` is preserved and clears the color
-        server-side as documented.
+        Both keys are optional, but at least one is required. A ``None``
+        ``name`` is omitted and leaves the name unchanged; ``{"color": None}``
+        is preserved (sent as JSON ``null``) and clears the color.
 
         Example request body (JSON)::
 
@@ -113,7 +116,9 @@ class TagResource(BaseResource):
         Set ``force=True`` to detach the tag from documents/templates before
         deletion, matching the documented ``force`` query parameter. ``force``
         is keyword-only; a positional boolean remains accepted for compatibility
-        with SDK versions before 1.6. Request body: none.
+        with SDK versions before 1.6. In a workspace with teams only a member
+        who sees every team can delete a tag; others receive ``403``.
+        Request body: none.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -143,7 +148,7 @@ def _build_tag_payload(payload: dict[str, Any], require_name: bool) -> dict[str,
         raise ValidationError(f"Unknown tag fields: {', '.join(sorted(unknown))}")
     body: dict[str, Any] = {}
 
-    if "name" in payload:
+    if payload.get("name") is not None:
         name = payload["name"]
         if not isinstance(name, str) or not name.strip():
             raise ValidationError("Tag name is required")

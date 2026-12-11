@@ -2,7 +2,7 @@
 
 *Português · [Read in English](README.en.md)*
 
-Cliente Python síncrono para a [API Assinafy](https://api.assinafy.com.br/v1/docs), com suporte a documentos, signatários, assignments, templates, campos, contratos, webhooks, autenticação e OAuth 2.1 com PKCE.
+Cliente Python síncrono para a [API Assinafy](https://api.assinafy.com.br/v1/docs), com suporte a documentos, signatários, assignments, envelopes, templates, campos, contratos, equipes, webhooks e OAuth 2.1 com PKCE.
 
 ## Instalação
 
@@ -68,7 +68,7 @@ if status["status"] == "certificated":
     pdf = client.documents.download(document["id"], "certificated")
 ```
 
-O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`.
+O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
 
 ### Verificação e notificação
 
@@ -83,7 +83,7 @@ Sem métodos informados, a API usa e-mail. Certificado digital aceita A1/A3 ICP-
 
 No fluxo biométrico, consulte `signers.identity_verification(code)` e inicie `signers.start_identity_verification(code, consent=True)` somente após obter consentimento. O workspace consulta a evidência com `assignments.identity_verification()` e conclui a análise com `assignments.review_identity_verification()`.
 
-As ações de e-mail/WhatsApp/biometria usam apenas o código de acesso; A1/A3 conclui a assinatura no fluxo hospedado da Assinafy:
+As ações de e-mail/WhatsApp/biometria usam apenas o código de acesso; `signers.set_language(code, "en")` muda o idioma das mensagens seguintes. A1/A3 conclui a assinatura no fluxo hospedado da Assinafy:
 
 ```python
 public_client = AssinafyClient()
@@ -135,7 +135,7 @@ Para incorporar e-mail/WhatsApp, configure `accounts.add_embed_origin("https://a
 
 `scheduled_sends.create_assignment(document_id, {**request, "send_at": "2026-12-01T12:00:00Z"})` agenda o envio; `create_envelope()` recebe o corpo do envelope mais `send_at`. Use uma data de uma hora a 90 dias no futuro. `list()`, `cancel()` e `send()` acompanham, cancelam ou enviam agora. Nenhum crédito é reservado ao agendar.
 
-`sign_as="Witness"` na entrada do signatário define a capacidade impressa no certificado; leia-a com `documents.signer_capacities()`. `documents.notification_history()` informa entrega/abertura. `documents.set_watchers(id, [signer_id])` define contatos que recebem aviso ao concluir, recusar ou expirar, sem acesso ao documento. Veja [o fluxo detalhado](README.en.md#scheduled-sends-and-document-follow-up).
+`sign_as="Witness"` na entrada do signatário define a capacidade impressa no certificado; leia-a com `documents.signer_capacities()`. `documents.notification_history()` informa entrega/abertura. `documents.set_watchers(id, [signer_id])` define contatos que recebem aviso ao concluir, recusar ou expirar, sem acesso ao documento. Veja [o fluxo detalhado](README.en.md#scheduled-sends-and-document-follow-up). Com o recurso Teams do plano, `client.teams` cria equipes e membros; `documents.upload(..., team_id=...)`, `documents.move_to_team()` e `envelopes.move_to_team()` definem quem vê cada arquivo.
 
 ## OAuth 2.1 para marketplace
 
@@ -183,9 +183,9 @@ event = client.webhook_verifier.extract_event(raw_body)
 
 Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Listas paginadas têm `{"data": [...], "meta": {...}}`; downloads retornam `bytes`. O SDK nunca repete uma requisição automaticamente.
 
-Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
+Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 
-Veja [todos os recursos e payloads](README.en.md#resource-reference), incluindo uso do workspace, políticas de notificação, preferências push, cópias certificadas e rotação de webhook com sobreposição de 24 horas. Cada método público documenta verbo, rota, corpo e resposta. Recursos disponíveis em `AssinafyClient`: `accounts`, `assignments`, `contracts`, `documents`, `embed`, `envelopes`, `fields`, `scheduled_sends`, `signer_documents`, `signers`, `tags`, `templates`, `users`, `webhooks` e a fábrica `oauth()`.
+Veja [todos os recursos e payloads](README.en.md#resource-reference), incluindo uso do workspace, políticas de notificação, preferências push, cópias certificadas e rotação de webhook com sobreposição de 24 horas. Cada método público documenta verbo, rota, corpo e resposta. Recursos disponíveis em `AssinafyClient`: `accounts`, `assignments`, `contracts`, `documents`, `embed`, `envelopes`, `fields`, `scheduled_sends`, `signer_documents`, `signers`, `tags`, `teams`, `templates`, `users`, `webhooks` e a fábrica `oauth()`.
 
 ## Desenvolvimento
 

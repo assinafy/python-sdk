@@ -36,6 +36,12 @@ CONTRACT_STATUSES = frozenset(get_args(ContractStatus))
 ContractRelationType = Literal["amendment", "renewal", "termination"]
 CONTRACT_RELATION_TYPES = frozenset(get_args(ContractRelationType))
 
+ReminderFrequency = Literal["daily", "weekly"]
+REMINDER_FREQUENCIES = frozenset(get_args(ReminderFrequency))
+
+TeamVisibility = Literal["team", "sender"]
+TEAM_VISIBILITIES = frozenset(get_args(TeamVisibility))
+
 VerificationMethod = Literal["Email", "Whatsapp", "DigitalCertificate", "IdDocumentFaceMatchBasic"]
 VERIFICATION_METHODS = frozenset(get_args(VerificationMethod))
 
@@ -49,6 +55,8 @@ OAuthScope = Literal[
     "templates:write",
     "account:read",
     "webhooks:write",
+    "teams:read",
+    "teams:write",
     "openid",
     "profile",
     "email",
@@ -80,6 +88,8 @@ WebhookEventType = Literal[
     "signature_requested",
     "signature_reminder_sent",
     "signature_request_delivery_failed",
+    "signature_request_delivered",
+    "signature_request_opened",
     "signer_created",
     "signer_email_verified",
     "signer_whatsapp_verified",

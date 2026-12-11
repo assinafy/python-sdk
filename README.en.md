@@ -7,7 +7,7 @@ Brazilian electronic-signature platform.
 
 The SDK is synchronous, built on `httpx`, and provides the Assinafy API resources: accounts, users, OAuth,
 documents, signers, signer documents, assignments, field definitions,
-templates, tags, contracts, envelopes, scheduled sends, embedded signing, and webhooks. Every public method names the verb and path it
+templates, tags, teams, contracts, envelopes, scheduled sends, embedded signing, and webhooks. Every public method names the verb and path it
 calls and documents its request body and unwrapped response; shared resource
 shapes are documented once and referenced by the methods that return them.
 
@@ -44,6 +44,7 @@ shapes are documented once and referenced by the methods that return them.
   - [Documents](#documents)
   - [Templates](#templates)
   - [Tags](#tags)
+  - [Teams](#teams)
   - [Signers](#signers)
   - [Assignments](#assignments)
   - [OAuth](#oauth)
@@ -476,6 +477,14 @@ client.assignments.whatsapp_notifications(document["id"], assignment["id"])
 `resend_notification()` sends a real message and charges the notification
 channel again; call `estimate_resend_cost()` first when the cost must be known.
 
+`copy_receiver_ids` lists existing signers who receive the signed document
+without signing; the legacy `copy_receivers` key is still accepted and sent as
+`copy_receiver_ids`. `reminder` (`"daily"`, `"weekly"` or `None`) schedules
+automatic reminders and needs that plan feature (403 `PlanRestricted`
+otherwise). A signer may appear once per assignment, `notification_methods` may
+be empty to let the API infer it, and a `collect` assignment may omit `signers`
+when every placed field names its owner.
+
 ### 5. The signer's side
 
 Signers act with a **signer access code**, not with your API key. The
@@ -687,7 +696,8 @@ first result regardless of body; an in-progress request returns 409
 `IdempotencyKeyInUse`. Spending over the ceiling returns 409
 `CreditCeilingExceeded`. No SDK request is automatically retried.
 
-The request supports `message`, signer `notification_methods`/`embedded`, and
+The request supports `message`, `reminder` (`"daily"`/`"weekly"`, a plan
+feature), signer `notification_methods`/`embedded`, and
 per-document `method`, `entries`, `expires_at` and `copy_receiver_ids`. Collect
 entries use the same page/field geometry as assignments. All signers must appear
 on a document; certificate signers are alone on each virtual document. Envelopes
@@ -696,6 +706,8 @@ The server checks membership, state and contact availability. Creation, estimati
 and adding documents need the Envelopes plan feature. A successful creation does
 not guarantee invitation delivery; inspect assignment `notification_history`.
 
+`move_to_team(id, team_id)` files the envelope and its documents under a team
+(`None` for no team).
 `update(id, {"message": None, "document_ids": [...]})` clears the message and
 reorders all current documents without sending notices. `add_document(id, entry)`
 adds a processed document for existing signers and notifies those signers.
@@ -984,6 +996,7 @@ The scopes:
 | `templates:read` / `templates:write` | read / change templates |
 | `account:read` | read the workspace's profile, theme, logo and webhook endpoints |
 | `webhooks:write` | create, change, deactivate and delete the workspace's webhook endpoints |
+| `teams:read` / `teams:write` | read / manage the workspace's teams and their members |
 | `openid`, `profile`, `email` | identify the user, and read their name and email |
 | `offline_access` | receive a refresh token, to keep working while the user is away |
 
@@ -1261,10 +1274,15 @@ first and setting `notification_sender_type` with `update()` is supported
 across deployed API versions.
 
 `accounts.get(expand="signing_features")` adds plan capability booleans for
-DigitalCertificate, VerificationIdDocumentFaceMatchBasic, WhatsappNotification,
-VerificationBypass and Embed. This does not bypass contact, balance or assignment
-rules. `accounts.usage()` returns plan, documents_renewal_date and
+DigitalCertificate, VerificationIdDocumentFaceMatchBasic, WhatsappNotification
+and Embed; other keys may appear. `true` does not bypass contact, balance or
+assignment rules. `accounts.usage()` returns plan, documents_renewal_date and
 balances.documents/balances.credits (each balance/limit/spent).
+
+`customer()` reads the workspace's billing identity (name, company, email,
+taxpayer and registration numbers, phone and `address`), and
+`update_customer({"name": "Example Clinic", "address": {"city": "Florianópolis"}})`
+changes only the supplied fields.
 
 `notification_policy()` returns editable, owners_receive_all and events;
 `update_notification_policy({"events": {"SignerViewed": True}})` merges a partial
@@ -1298,6 +1316,7 @@ for identity and `accounts.stats()` for workspace KPIs.
 ```python
 doc = client.documents.upload({"file_path": "./contract.pdf"})
 doc = client.documents.upload({"buffer": pdf_bytes, "file_name": "contract.pdf"})
+doc = client.documents.upload({"file_path": "./contract.pdf"}, team_id=team_id)
 
 client.documents.statuses()
 client.documents.list({"page": 1, "per_page": 20, "tags": "tag-id", "sort": "updated_at"})
@@ -1319,7 +1338,10 @@ client.documents.replace_tags(doc["id"], [tag_id_a, tag_id_b])
 client.documents.append_tags(doc["id"], [tag_id_c])
 client.documents.detach_tag(doc["id"], tag_id)
 client.documents.cancel(doc["id"])  # stop signing, keep the document and history
-client.documents.delete(doc["id"])
+client.documents.move_to_team(doc["id"], team_id)  # None files it under no team
+client.documents.delete(doc["id"], unassigned_only=True)  # 409 once it was sent
+# Unguarded alternative, which also cancels an open document:
+# client.documents.delete(doc["id"])
 ```
 
 `list()` filters on `status`, `method`, `search`, `tags` (comma-separated IDs,
@@ -1372,6 +1394,31 @@ client.tags.delete(tag["id"])
 # client.tags.delete(tag["id"], force=True)
 ```
 
+### Teams
+
+Team writes are owner-only; OAuth applications need `teams:read` /
+`teams:write`. Creating teams and moving files into one need the Teams plan
+feature (403 `PlanRestricted` otherwise); listing and moving files out do not.
+
+```python
+team = client.teams.create({"name": "Legal", "visibility": "team"})  # or "sender"
+client.teams.list()
+client.teams.update(team["id"], {"name": "Legal and Compliance"})
+client.teams.add_members(team["id"], [user_id])
+client.teams.remove_member(team["id"], user_id)
+client.teams.move_contents(team["id"], other_team_id)  # None: no team
+client.teams.delete(team["id"], move_to_team_id="")  # moves its files to no team
+client.teams.member_credentials(user_id)
+client.teams.set_member_credentials(user_id, {"api_key": False})
+```
+
+`visibility="team"` shows a team's documents to all its members; `"sender"`
+shows each member only what they sent. `set_member_credentials` decides whether
+a member's API key (`api_key`) and each OAuth grant (`oauth_grants`) reach every
+team (`True`) or only what the member sees (`False`); widening needs the Teams
+feature, narrowing never does, and OAuth applications are refused (403). Deleting
+a team that still holds files answers 409 unless `move_to_team_id` is given.
+
 ### Signers
 
 On update, an empty string clears email, WhatsApp phone or government ID.
@@ -1411,6 +1458,7 @@ client.signers.confirm_data(
     {"email": "signer@example.com", "has_accepted_terms": True},
 )
 client.signers.stop_reminders(signer_access_code)  # optional and idempotent
+client.signers.set_language(signer_access_code, "en")  # language of later messages
 client.signers.upload_signature(signer_access_code, png_bytes, "signature")
 # Alternative: client.signers.upload_signature(signer_access_code, png_bytes, reuse=True)
 client.signers.download_signature(signer_access_code, "signature")
@@ -1799,6 +1847,8 @@ except ApiError as err:             # the API returned a non-2xx response
         print("Offer the plan upgrade; do not retry")
     for entry in err.errors:          # field errors on a 400
         print(entry["field"], entry["code"])
+    if err.code == "InsufficientScope":  # the challenge names the missing scope
+        print(err.www_authenticate)
     if err.status_code == 429:      # rate limited: wait Retry-After seconds
         print(err.retry_after, err.rate_limit_limit, err.rate_limit_remaining, err.rate_limit_reset)
 except NetworkError as err:         # no response arrived (DNS, TLS, timeout)

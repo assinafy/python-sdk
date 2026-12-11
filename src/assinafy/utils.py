@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import httpx
 
 from .errors import ApiError, AssinafyError, NetworkError, ValidationError
-from .types import NOTIFICATION_METHODS, VERIFICATION_METHODS, Logger
+from .types import NOTIFICATION_METHODS, REMINDER_FREQUENCIES, VERIFICATION_METHODS, Logger
 
 # Pythonic keyword -> documented hyphenated query/body key mapping.
 QUERY_PARAM_ALIASES = {
@@ -27,17 +28,28 @@ _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 _NUMBER_RE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
-def handle_assinafy_response(response: Any) -> Any:
+def handle_assinafy_response(
+    response: Any,
+    *,
+    http_status: int = 500,
+    headers: Mapping[str, str] | None = None,
+) -> Any:
     """Unwrap the documented ``{status, data, message}`` envelope.
 
     Returns ``response["data"]`` for 2xx envelopes, raises :class:`ApiError`
     for non-2xx envelopes, and passes through anything that isn't an envelope.
+    A ``status`` of exactly three ASCII digits is read as an integer; any other non-integer
+    ``status`` raises with ``http_status`` when that is an error, else 500.
+    ``headers`` supply the error's rate-limit and challenge fields.
     """
     if isinstance(response, dict) and "status" in response and "data" in response:
         status = response["status"]
-        if isinstance(status, int) and 200 <= status < 300:
+        if isinstance(status, str) and len(status) == 3 and status.isascii() and status.isdigit():
+            status = int(status)
+        if type(status) is int and 200 <= status < 300:
             return response["data"]
-        raise ApiError.from_response(status, response)
+        code = status if type(status) is int else http_status if http_status >= 400 else 500
+        raise ApiError.from_response(code, response, headers=headers)
     return response
 
 
@@ -197,6 +209,17 @@ def validate_email(value: Any, name: str = "Email") -> str:
     return value
 
 
+def build_team_target(team_id: Any) -> dict[str, Any]:
+    """Return the ``{"team_id": ...}`` body that files records under a team or none.
+
+    ``None`` is sent as JSON ``null`` (no team); an empty string is refused
+    because the API treats ``null``, never ``""``, as "no team".
+    """
+    if team_id is not None and (not isinstance(team_id, str) or not team_id.strip()):
+        raise ValidationError("team_id must be a team ID or None")
+    return {"team_id": team_id}
+
+
 def stats_params(granularity: str, month: str | None) -> dict[str, str]:
     """Build monthly/daily KPI query parameters; daily queries require YYYY-MM."""
     if not isinstance(granularity, str) or granularity not in {"monthly", "daily"}:
@@ -306,19 +329,32 @@ def validate_signer_methods(verification: Any, notifications: Any, embedded: Any
     ):
         raise ValidationError("Invalid signer verification_method")
     if notifications is not None:
+        # An empty list asks the API to infer the channel from verification_method.
         if (
             not isinstance(notifications, list)
-            or len(notifications) != 1
-            or not isinstance(notifications[0], str)
-            or notifications[0] not in NOTIFICATION_METHODS
+            or len(notifications) > 1
+            or any(
+                not isinstance(item, str) or item not in NOTIFICATION_METHODS
+                for item in notifications
+            )
         ):
-            raise ValidationError("notification_methods must contain exactly one Email or Whatsapp")
-        if verification in {"Email", "Whatsapp"} and notifications != [verification]:
+            raise ValidationError("notification_methods must contain at most one Email or Whatsapp")
+        if (
+            notifications
+            and verification in {"Email", "Whatsapp"}
+            and notifications != [verification]
+        ):
             raise ValidationError("notification_methods must match the verification_method")
     if embedded is not None and not isinstance(embedded, bool):
         raise ValidationError("embedded must be boolean")
     if embedded and verification not in {None, "Email", "Whatsapp"}:
         raise ValidationError("embedded signers require Email or Whatsapp verification")
+
+
+def validate_reminder(value: Any) -> None:
+    """Validate the optional automatic e-mail reminder frequency (``None`` means none)."""
+    if value is not None and (not isinstance(value, str) or value not in REMINDER_FREQUENCIES):
+        raise ValidationError('reminder must be "daily", "weekly" or None')
 
 
 def validate_decline_reason(value: Any) -> str:

@@ -190,3 +190,11 @@ def test_list_sends_envelope_filter_and_rejects_invalid_one() -> None:
         with pytest.raises(ValidationError):
             resource.list_as_workspace("signer-1", {"envelope_id": bad})
     assert http.last_url == ""
+
+
+def test_signer_code_downloads_only_the_original() -> None:
+    http = MockHttp()
+    resource = SignerDocumentResource(http)
+    with pytest.raises(ValidationError, match="only the original"):
+        resource.download("signer-1", "doc-1", "code")
+    assert http.last_url == ""

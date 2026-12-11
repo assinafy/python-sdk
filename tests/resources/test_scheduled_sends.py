@@ -133,3 +133,34 @@ def test_failed_send_is_not_retried_and_preserves_error_details(status: int) -> 
     assert caught.value.response_data == body
     assert caught.value.retry_after == 5
     assert len(requests) == 1
+
+
+def test_scheduled_assignment_requires_signers() -> None:
+    requests: list[httpx.Request] = []
+    with client_for({}, requests) as http, pytest.raises(ValidationError, match="signer"):
+        ScheduledSendResource(http, "account").create_assignment(
+            "doc",
+            {
+                "send_at": "2030-01-01T12:00:00Z",
+                "method": "collect",
+                "entries": [
+                    {
+                        "page_id": "page",
+                        "fields": [
+                            {
+                                "signer_id": "s",
+                                "field_id": "f",
+                                "display_settings": {
+                                    "left": 1,
+                                    "top": 1,
+                                    "width": 10,
+                                    "height": 10,
+                                    "fontSize": 12,
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        )
+    assert requests == []

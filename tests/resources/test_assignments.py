@@ -1,11 +1,32 @@
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import pytest
 
 from assinafy.errors import ValidationError
 from assinafy.resources.assignments import AssignmentResource, build_assignment_payload
 from tests.conftest import make_envelope, make_response
+
+COLLECT_ENTRIES: list[dict[str, Any]] = [
+    {
+        "page_id": "page-1",
+        "fields": [
+            {
+                "signer_id": "signer-1",
+                "field_id": "f",
+                "display_settings": {
+                    "left": 1,
+                    "top": 1,
+                    "width": 10,
+                    "height": 10,
+                    "fontSize": 12,
+                },
+            }
+        ],
+    }
+]
 
 
 class TestBuildAssignmentPayload:
@@ -73,12 +94,33 @@ class TestBuildAssignmentPayload:
                 "signers": ["a"],
                 "message": "hi",
                 "expires_at": "2024-12-31T23:59:59Z",
-                "copy_receivers": ["c"],
+                "copy_receiver_ids": ["c"],
+                "reminder": "weekly",
             }
         )
         assert body["message"] == "hi"
         assert body["expires_at"] == "2024-12-31T23:59:59Z"
-        assert body["copy_receivers"] == ["c"]
+        assert body["copy_receiver_ids"] == ["c"]
+        assert body["reminder"] == "weekly"
+
+    def test_legacy_copy_receivers_key_is_sent_as_copy_receiver_ids(self) -> None:
+        body = build_assignment_payload({"signers": ["a"], "copy_receivers": ["c"]})
+        assert body["copy_receiver_ids"] == ["c"]
+        assert "copy_receivers" not in body
+
+    def test_rejects_both_copy_receiver_keys(self) -> None:
+        with pytest.raises(ValidationError, match="not both"):
+            build_assignment_payload(
+                {"signers": ["a"], "copy_receivers": ["c"], "copy_receiver_ids": ["c"]}
+            )
+
+    @pytest.mark.parametrize("reminder", ["hourly", "", True])
+    def test_rejects_unknown_reminder(self, reminder: object) -> None:
+        with pytest.raises(ValidationError, match="reminder"):
+            build_assignment_payload({"signers": ["a"], "reminder": reminder})
+
+    def test_omits_null_reminder(self) -> None:
+        assert "reminder" not in build_assignment_payload({"signers": ["a"], "reminder": None})
 
     def test_omits_missing_optional_fields(self) -> None:
         body = build_assignment_payload({"signers": ["a"]})
@@ -114,16 +156,38 @@ class TestBuildAssignmentPayload:
                 {"signers": ["a"], "expires_at": expires_at}
             )
 
-    def test_collect_assignment_requires_signers_and_entries(self) -> None:
-        with pytest.raises(ValidationError, match="signer"):
-            build_assignment_payload(
-                {
-                    "method": "collect",
-                    "entries": [{"page_id": "page-1", "fields": []}],
-                }
-            )
+    def test_collect_assignment_may_leave_signers_to_field_owners(self) -> None:
+        body = build_assignment_payload({"method": "collect", "entries": COLLECT_ENTRIES})
+        assert "signers" not in body
         with pytest.raises(ValidationError, match="entry"):
             build_assignment_payload({"method": "collect", "signers": ["signer-1"]})
+
+    def test_collect_requires_at_least_one_field(self) -> None:
+        with pytest.raises(ValidationError, match="at least one field"):
+            build_assignment_payload(
+                {"method": "collect", "entries": [{"page_id": "page-1", "fields": []}]}
+            )
+
+    @pytest.mark.parametrize("signers", [False, {}, ""])
+    def test_collect_signers_must_be_a_list_when_given(self, signers: object) -> None:
+        with pytest.raises(ValidationError, match="signers must be a list"):
+            build_assignment_payload(
+                {"method": "collect", "signers": signers, "entries": COLLECT_ENTRIES}
+            )
+
+    def test_collect_steps_may_leave_field_owners_to_inference(self) -> None:
+        second = {**COLLECT_ENTRIES[0]["fields"][0], "signer_id": "signer-2"}
+        entries = [{"page_id": "page-1", "fields": [COLLECT_ENTRIES[0]["fields"][0], second]}]
+        body = build_assignment_payload(
+            {"method": "collect", "signers": [{"id": "signer-1", "step": 1}], "entries": entries}
+        )
+        assert body["signers"] == [{"id": "signer-1", "step": 1}]
+
+    def test_collect_membership_compares_exact_ids(self) -> None:
+        with pytest.raises(ValidationError, match="must own a field"):
+            build_assignment_payload(
+                {"method": "collect", "signers": ["SIGNER-1"], "entries": COLLECT_ENTRIES}
+            )
 
 
 class TestAssignmentResource:
@@ -147,17 +211,22 @@ class TestAssignmentResource:
         }
         assert result["id"] == "assignment-1"
 
-    def test_create_requires_signers_even_for_collect_method(self) -> None:
+    def test_create_collect_without_signers_omits_the_key(self) -> None:
+        sent: list[object] = []
+
         class MockHttp:
             def post(self, url: str, **kwargs: object) -> object:
+                sent.append(kwargs["json"])
                 return make_response(make_envelope({"id": "assignment-1"}))
 
         resource = AssignmentResource(MockHttp(), "acc")
+        resource.create("doc-1", {"method": "collect", "entries": COLLECT_ENTRIES})
+        assert sent == [{"method": "collect", "entries": COLLECT_ENTRIES}]
+
+    def test_create_virtual_requires_signers(self) -> None:
+        resource = AssignmentResource(object(), "acc")  # type: ignore[arg-type]
         with pytest.raises(ValidationError, match="signer"):
-            resource.create(
-                "doc-1",
-                {"method": "collect", "entries": [{"page_id": "page-1", "fields": []}]},
-            )
+            resource.create("doc-1", {"method": "virtual", "signers": []})
 
     def test_list_adds_default_account_context(self) -> None:
         captured_url: list[str] = []
@@ -291,19 +360,35 @@ class TestAssignmentResource:
         with pytest.raises(ValidationError, match="At least one signer"):
             resource.estimate_cost("doc", payload)  # type: ignore[arg-type]
 
+    def test_estimate_cost_accepts_and_strips_assignment_signer_keys(self) -> None:
+        sent: list[object] = []
+
+        class MockHttp:
+            def post(self, url: str, **kwargs: object) -> object:
+                sent.append(kwargs["json"])
+                return make_response(make_envelope({"total": 0}))
+
+        resource = AssignmentResource(MockHttp(), "acc")
+        resource.estimate_cost(
+            "doc",
+            {"signers": [{"id": "s", "step": 1, "embedded": True, "verification_method": "Email"}]},
+        )
+        assert sent == [{"method": "virtual", "signers": [{"verification_method": "Email"}]}]
+
     @pytest.mark.parametrize(
         "payload",
         [
             {"message": "not supported for estimates"},
             {"expires_at": "2030-01-01T00:00:00Z"},
             {"copy_receivers": ["signer-1"]},
-            {"signers": [{"step": 1}]},
+            {"reminder": "daily"},
         ],
     )
     def test_estimate_cost_rejects_create_only_fields(self, payload: dict[str, object]) -> None:
         resource = AssignmentResource(object(), "acc")  # type: ignore[arg-type]
-        with pytest.raises(ValidationError, match="estimate"):
-            resource.estimate_cost("doc", payload)  # type: ignore[arg-type]
+        body = {"signers": [{"verification_method": "Email"}], **payload}
+        with pytest.raises(ValidationError, match=f"estimate fields: {next(iter(payload))}"):
+            resource.estimate_cost("doc", body)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         "payload",
@@ -504,9 +589,17 @@ def test_unknown_capacity_fails_before_io(capacity: object) -> None:
         build_assignment_payload({"signers": [{"id": "s", "sign_as": capacity}]})
 
 
-def test_one_signer_cannot_have_conflicting_capacities() -> None:
-    with pytest.raises(ValidationError, match="one sign_as"):
-        build_assignment_payload({"signers": [{"id": "s"}, {"id": "s", "sign_as": "Witness"}]})
+@pytest.mark.parametrize(
+    "signers",
+    [
+        [{"id": "s"}, {"id": "s", "sign_as": "Witness"}],
+        ["s", "s"],
+        ["s", "S "],
+    ],
+)
+def test_a_signer_cannot_be_listed_twice(signers: list[object]) -> None:
+    with pytest.raises(ValidationError, match="only once"):
+        build_assignment_payload({"signers": signers})
 
 
 @pytest.mark.parametrize("signer", [" ", {"id": " "}, {"id": ""}])
@@ -546,5 +639,5 @@ def test_certificate_signer_without_steps_must_be_alone() -> None:
 
 @pytest.mark.parametrize("receivers", ["c", [1], [" "], [""]])
 def test_rejects_invalid_copy_receivers(receivers: object) -> None:
-    with pytest.raises(ValidationError, match="copy_receivers"):
-        build_assignment_payload({"signers": ["a"], "copy_receivers": receivers})
+    with pytest.raises(ValidationError, match="copy_receiver_ids"):
+        build_assignment_payload({"signers": ["a"], "copy_receiver_ids": receivers})

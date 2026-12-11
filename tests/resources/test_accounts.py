@@ -7,6 +7,7 @@ import pytest
 
 from assinafy.errors import ValidationError
 from assinafy.resources.accounts import AccountResource
+from tests.conftest import recording_client
 
 
 def _resource(handler: httpx.MockTransport) -> tuple[AccountResource, httpx.Client]:
@@ -350,3 +351,69 @@ def test_update_rejects_unknown_none_key() -> None:
     resource, client = _resource(httpx.MockTransport(handler))
     with client, pytest.raises(ValidationError, match="Unknown account fields"):
         resource.update({"name": "Acme", "typo": None})
+
+
+CUSTOMER = {"id": "customer-1", "name": "Example Clinic", "address": {"line1": "Rua A"}}
+
+
+def test_customer_reads_the_workspace_identity() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client(CUSTOMER, seen) as client:
+        assert client.accounts.customer() == CUSTOMER
+    assert (seen[0].method, seen[0].url.path) == ("GET", "/v1/accounts/acc/customer")
+
+
+def test_update_customer_sends_strings_and_omits_none() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client(CUSTOMER, seen) as client:
+        client.accounts.update_customer(
+            {
+                "name": "Example Clinic",
+                "email": "billing@example.com",
+                "company": None,
+                "address": {"line1": "Rua A", "line2": "", "city": None},
+            }
+        )
+    assert (seen[0].method, seen[0].url.path) == ("PUT", "/v1/accounts/acc/customer")
+    assert json.loads(seen[0].content) == {
+        "name": "Example Clinic",
+        "email": "billing@example.com",
+        "address": {"line1": "Rua A", "line2": ""},
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"company": None},
+        {"name": 1},
+        {"email": "not-an-email"},
+        {"tax_id": "123"},
+        {"address": "Rua A"},
+        {"address": {"street": "Rua A"}},
+        {"address": {"line1": 12}},
+        [],
+    ],
+)
+def test_update_customer_validates_before_sending(payload: object) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client(CUSTOMER, seen) as client, pytest.raises(ValidationError):
+        client.accounts.update_customer(payload)  # type: ignore[arg-type]
+    assert seen == []
+
+
+def test_notification_policy_refuses_an_update_with_nothing_to_change() -> None:
+    with recording_client({}, []) as client, pytest.raises(ValidationError, match="nothing"):
+        client.accounts.update_notification_policy({"events": {}})
+
+
+@pytest.mark.parametrize("address", [{}, {"line1": None}])
+def test_update_customer_refuses_an_empty_address_alone(address: dict[str, object]) -> None:
+    seen: list[httpx.Request] = []
+    with (
+        recording_client(CUSTOMER, seen) as client,
+        pytest.raises(ValidationError, match="At least"),
+    ):
+        client.accounts.update_customer({"address": address})
+    assert seen == []

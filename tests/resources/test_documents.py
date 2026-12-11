@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
 from assinafy.errors import ApiError, AssinafyError, ValidationError
 from assinafy.resources.documents import DocumentResource
-from tests.conftest import MockResponse, make_envelope, make_response
+from tests.conftest import MockResponse, make_envelope, make_response, recording_client
 
 
 class MockHttp:
@@ -55,7 +57,22 @@ class TestDocumentResource:
 
         assert http.last_url == "accounts/acc/documents"
         assert "files" in http.last_kwargs
-        assert "data" not in http.last_kwargs
+        assert http.last_kwargs.get("data") is None
+
+    def test_upload_files_under_a_team_with_a_form_field(self) -> None:
+        http = MockHttp()
+        DocumentResource(http, "acc").upload(
+            {"buffer": b"%PDF-1.4", "file_name": "contract.pdf"}, team_id="team-1"
+        )
+        assert http.last_kwargs["data"] == {"team_id": "team-1"}
+
+    @pytest.mark.parametrize("team_id", ["", " ", 1])
+    def test_upload_rejects_invalid_team_id(self, team_id: object) -> None:
+        with pytest.raises(ValidationError, match="team_id"):
+            DocumentResource(MockHttp(), "acc").upload(
+                {"buffer": b"%PDF-1.4", "file_name": "contract.pdf"},
+                team_id=team_id,  # type: ignore[arg-type]
+            )
 
     def test_upload_allows_account_id_override(self) -> None:
         http = MockHttp()
@@ -585,3 +602,37 @@ def test_template_signer_step_error_names_the_step() -> None:
         _validate_template_signers([{"role_id": "r", "id": "s", "step": 0}])
     with pytest.raises(ValidationError, match="role_id is required"):
         _validate_template_signers([{"role_id": " ", "id": "s"}])
+
+
+@pytest.mark.parametrize(("team_id", "body"), [("team-1", "team-1"), (None, None)])
+def test_move_to_team_sends_team_id_or_null(team_id: str | None, body: str | None) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "doc-1", "team_id": team_id}, seen) as client:
+        client.documents.move_to_team("doc-1", team_id)
+    assert (seen[0].method, seen[0].url.path) == ("PUT", "/v1/documents/doc-1/team")
+    assert json.loads(seen[0].content) == {"team_id": body}
+
+
+@pytest.mark.parametrize(("flag", "query"), [(None, ""), (True, "unassigned_only=true")])
+def test_delete_sends_unassigned_only_when_given(flag: bool | None, query: str) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client([], seen) as client:
+        client.documents.delete("doc-1", unassigned_only=flag)
+    assert (seen[0].method, seen[0].url.path) == ("DELETE", "/v1/documents/doc-1")
+    assert seen[0].url.query.decode() == query
+
+
+def test_delete_rejects_a_non_boolean_unassigned_only() -> None:
+    with recording_client([], []) as client, pytest.raises(ValidationError, match="boolean"):
+        client.documents.delete("doc-1", unassigned_only="yes")  # type: ignore[arg-type]
+
+
+def test_create_from_template_files_the_document_under_a_team() -> None:
+    seen: list[httpx.Request] = []
+    signers = [{"role_id": "role-1", "id": "signer-1"}]
+    with recording_client({"id": "doc-1"}, seen) as client:
+        client.documents.create_from_template("tpl-1", signers, {"team_id": "team-1"})
+        with pytest.raises(ValidationError, match="team_id"):
+            client.documents.create_from_template("tpl-1", signers, {"team_id": ""})
+    assert json.loads(seen[0].content)["team_id"] == "team-1"
+    assert len(seen) == 1

@@ -5,7 +5,14 @@ from typing import Any
 
 from ..errors import ValidationError
 from ..types import DOCUMENT_ARTIFACT_NAMES, DocumentArtifactName
-from ..utils import QUERY_PARAM_ALIASES, clean_params, idempotency_headers, validate_credit_ceiling
+from ..utils import (
+    QUERY_PARAM_ALIASES,
+    build_team_target,
+    clean_params,
+    idempotency_headers,
+    validate_credit_ceiling,
+    validate_reminder,
+)
 from .assignments import build_assignment_payload
 from .base import BaseResource
 
@@ -72,15 +79,24 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
                 signers[signer_id] if signers is not None else {"id": signer_id}
                 for signer_id in ids
             ],
-            "copy_receivers": payload.get("copy_receiver_ids"),
+            "copy_receiver_ids": payload.get("copy_receiver_ids"),
         }
     )
+    if payload.get("method") == "collect":
+        owners = {field["signer_id"] for entry in payload["entries"] for field in entry["fields"]}
+        if owners != set(ids):
+            raise ValidationError(
+                "Every collect signer must own a field; field owners must be listed"
+            )
     return clean_params(dict(payload))
 
 
 def build_envelope_payload(payload: Any) -> dict[str, Any]:
     """Validate the shared immediate and scheduled envelope creation body."""
-    body = _editable(payload, {"name", "message", "signers", "documents", "max_total_credits"})
+    body = _editable(
+        payload, {"name", "message", "signers", "documents", "max_total_credits", "reminder"}
+    )
+    validate_reminder(body.get("reminder"))
     if "name" not in body:
         raise ValidationError("Envelope name is required")
     for name, items in (("signers", body.get("signers")), ("documents", body.get("documents"))):
@@ -102,7 +118,7 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             )
         normalized = build_assignment_payload({"signers": [signer]})["signers"][0]
         signer_id = normalized["id"]
-        if signer_id in by_id:
+        if signer_id.strip().casefold() in {key.strip().casefold() for key in by_id}:
             raise ValidationError("Envelope signer IDs must be unique")
         by_id[signer_id] = normalized
     body["signers"] = list(by_id.values())
@@ -133,7 +149,7 @@ class EnvelopeResource(BaseResource):
     Object responses from create/get/update/add_document/remove_document have::
 
         {"resource": "envelope", "id": "envelope-id", "name": "Agreement",
-         "message": null, "created_at": "2026-11-11T12:00:00Z",
+         "team_id": null, "message": null, "created_at": "2026-11-11T12:00:00Z",
          "documents": [{"id": "document-id", "position": 1, "name": "agreement.pdf",
              "status": "pending_signature", "artifacts": {"original": "https://..."},
              "signers": [{"id": "signer-id", "full_name": "Example Signer",
@@ -146,8 +162,10 @@ class EnvelopeResource(BaseResource):
     ``counts`` is null when no documents remain; the envelope has no status of
     its own. Embedded signers have a null signing URL. URLs are credentials:
     never log them. Lists omit ``resource`` and expose only thumbnail artifacts.
-    Reads need documents:read, writes documents:write; create/estimate/add also
-    require the Envelopes plan feature. HTTP 200 creation does not guarantee
+    ``team_id`` is the team its documents share, or null when the whole
+    workspace sees them. Reads need documents:read, writes documents:write;
+    create/estimate/add also require the Envelopes plan feature (``403``
+    ``PlanRestricted``). HTTP 200 creation does not guarantee
     delivery: inspect each assignment's notification_history.
     """
 
@@ -169,7 +187,8 @@ class EnvelopeResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            {"data": [{"id": "envelope-id", "name": "Agreement", "message": null,
+            {"data": [{"id": "envelope-id", "name": "Agreement",
+                       "team_id": null, "message": null,
                        "created_at": "2026-11-11T12:00:00Z",
                        "documents": [{"id": "document-id", "position": 1,
                                       "name": "agreement.pdf",
@@ -209,7 +228,11 @@ class EnvelopeResource(BaseResource):
 
         ``name`` takes 1–255 characters without ``<``; ``message`` is text or
         null; ``max_total_credits`` is a nonnegative number or numeric text.
-        Signers take ``id`` plus optional ``verification_method``,
+        ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none): automatic
+        e-mail reminders for the whole envelope, as on an assignment; it needs
+        a plan with automatic reminders (``403`` ``PlanRestricted`` otherwise,
+        the free plan included) and any other value is refused before the
+        request. Signers take ``id`` plus optional ``verification_method``,
         ``notification_methods`` and ``embedded``. Each document takes ``id``,
         ``signer_ids`` and optional ``method`` (``virtual``/``collect``),
         ``entries`` (collect pages and fields, as on an assignment),
@@ -217,7 +240,7 @@ class EnvelopeResource(BaseResource):
         ``copy_receiver_ids``. Example request body (JSON)::
 
             {"name": "Agreement", "message": "Please sign both documents.",
-             "max_total_credits": 2,
+             "max_total_credits": 2, "reminder": "weekly",
              "signers": [{"id": "signer-id", "verification_method": "Email",
                           "notification_methods": ["Email"]}],
              "documents": [
@@ -236,8 +259,12 @@ class EnvelopeResource(BaseResource):
         alone on each document. Collect fields must belong exactly to its signers.
         All documents must be metadata_ready and unassigned; the server checks
         membership, state, contact details, plan and balance. Envelope limits:
-        2000 fields and 100 copy receivers. Notification/biometric charges count
-        once per signer; certificate charges count on every document signed.
+        2000 fields and 100 copy receivers. The envelope is charged as one
+        document; notification/biometric charges count once per signer and
+        certificate charges on every document signed. The plan needs the
+        Envelopes feature (``403`` ``PlanRestricted``); a free workspace takes
+        up to three distinct signers across the envelope by default (``403``
+        ``FreePlanSignerLimit``). A refused request creates and charges nothing.
 
         Optional Idempotency-Key header identifies one creation permanently in
         this workspace; reuse returns the first envelope regardless of body.
@@ -257,7 +284,9 @@ class EnvelopeResource(BaseResource):
         """``POST /accounts/{accountId}/envelopes/estimate-cost`` — price a creation.
 
         Request body: the complete :meth:`create` body; ``max_total_credits`` is
-        dropped. No documents, invitations or charges are created. Balances,
+        dropped. ``reminder`` is checked as on creation and prices nothing.
+        The same plan and free-workspace signer limits apply (``403``).
+        No documents, invitations or charges are created. Balances,
         ``blocking_reason`` (``PendingPayment``, ``InsufficientDocuments`` or
         ``InsufficientCredits``) and ``message`` can be null. Contact/page
         existence and race-dependent state must still pass at creation.
@@ -384,7 +413,9 @@ class EnvelopeResource(BaseResource):
              "max_total_credits": 0}
 
         Only existing envelope signers can be named; they receive a new
-        envelope invitation. Charges only digital-certificate signatures. The
+        envelope invitation. Charges only digital-certificate signatures. An
+        envelope holds up to 20 documents at a time and 60 over its life,
+        ones taken out included (``400`` past that). The
         server checks the envelope-wide limits and existing signers' certificate
         constraints. ``409`` ``EnvelopeClosed`` or ``CreditCeilingExceeded``
         leaves it unchanged. Returns the envelope object documented on this class.
@@ -420,7 +451,8 @@ class EnvelopeResource(BaseResource):
         """``GET /accounts/{accountId}/envelopes/{envelopeId}/activities`` — history.
 
         Query: ``page``, ``per_page`` (sent as ``per-page``; 20 default, at most
-        50) and ``sort`` (``-id`` default, or ``id``). Request body: none.
+        50) and ``sort``: ``-id`` (default, newest first) or ``id``; ``event``
+        or ``-event`` orders by event name. Request body: none.
         Includes removed documents, excluding deleted ones. ``payload`` is an
         object, array or null; ``origin`` is ``{ip, user-agent}`` or null.
 
@@ -457,3 +489,28 @@ class EnvelopeResource(BaseResource):
             raise ValidationError("Invalid envelope artifact_name")
         path = f"{self._path(envelope_id, account_id)}/download/{artifact_name}"
         return self._call_binary("Failed to download envelope", lambda: self._http.get(path))
+
+    def move_to_team(
+        self, envelope_id: str, team_id: str | None, account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``PUT /accounts/{accountId}/envelopes/{envelopeId}/team`` — file under a team.
+
+        Files the envelope and its documents under ``team_id``, or under no team
+        when it is ``None`` (sent as JSON ``null``; owners only). An owner moves
+        any envelope; its sender moves it into a team they belong to when every
+        document it has held, taken-out ones included, is theirs (403
+        otherwise). Filing under a team needs the Teams plan feature (``403``
+        ``PlanRestricted``).
+
+        Example request body (JSON)::
+
+            {"team_id": "team-id"}
+
+        Example response (``data`` envelope unwrapped): the envelope shape
+        documented on :class:`EnvelopeResource`, with ``"team_id": "team-id"``.
+        """
+        body = build_team_target(team_id)
+        path = f"{self._path(envelope_id, account_id)}/team"
+        return self._call_dict(
+            "Failed to move envelope to team", lambda: self._http.put(path, json=body)
+        )

@@ -13,6 +13,7 @@ from ..utils import (
     validate_credit_ceiling,
     validate_decline_reason,
     validate_expiration,
+    validate_reminder,
     validate_signer_methods,
 )
 from .base import BaseResource
@@ -35,14 +36,26 @@ _ASSIGNMENT_FIELDS = frozenset(
         "signer_ids",
         "message",
         "expires_at",
+        "copy_receiver_ids",
         "copy_receivers",
+        "reminder",
         "entries",
         "max_total_credits",
     }
 )
 _ESTIMATE_FIELDS = frozenset({"method", "signers", "signer_ids", "entries"})
+# ``id``, ``step`` and ``embedded`` are validated, then stripped from the priced descriptors,
+# so one signer list serves both the estimate and the assignment.
 _ESTIMATE_SIGNER_FIELDS = frozenset(
-    {"id", "signer_id", "verification_method", "notification_methods", "sign_as"}
+    {
+        "id",
+        "signer_id",
+        "verification_method",
+        "notification_methods",
+        "sign_as",
+        "step",
+        "embedded",
+    }
 )
 
 
@@ -54,14 +67,17 @@ def build_assignment_payload(
 
     Accepts ``signers`` as a list of either plain string IDs (legacy convenience)
     or ``{id, verification_method, notification_methods, embedded, step, sign_as}`` dicts. Also
-    accepts the legacy ``signer_ids`` key as a synonym for ``signers``. Drops
-    ``None`` values from the optional fields (``message``, ``expires_at``,
-    ``copy_receivers``, ``entries``) so the request body matches the API docs
-    exactly.
+    accepts the legacy ``signer_ids`` key as a synonym for ``signers``, and the
+    legacy ``copy_receivers`` key as a synonym for ``copy_receiver_ids`` (the
+    published request field, which is what is sent). Drops ``None`` values from
+    the optional fields (``message``, ``expires_at``, ``copy_receiver_ids``,
+    ``reminder``, ``entries``) so the request body matches the API docs exactly.
 
     ``allow_signers_without_id`` is for ``estimate-cost`` callers that supply
-    signer descriptors without IDs. At least one signer is always required, and
-    ``collect`` always needs ``entries``.
+    signer descriptors without IDs. ``virtual`` needs at least one signer;
+    ``collect`` needs ``entries`` and may leave ``signers`` out (the field owners
+    sign), but each signer it lists must own a field. A signer listed twice,
+    also when the IDs differ only in case or surrounding spaces, is refused.
     """
     if not isinstance(payload, dict):
         raise ValidationError("Assignment payload must be a mapping")
@@ -73,7 +89,9 @@ def build_assignment_payload(
     method = payload.get("method", "virtual")
     if not isinstance(method, str) or method not in ASSIGNMENT_METHODS:
         raise ValidationError('method must be "virtual" or "collect"')
-    raw_signers = payload.get("signers") or payload.get("signer_ids") or []
+    raw_signers = payload.get("signers", payload.get("signer_ids"))
+    if raw_signers is None:
+        raw_signers = []
     if not isinstance(raw_signers, (list, tuple)):
         raise ValidationError("signers must be a list")
     signers: list[SignerReference] = list(raw_signers)
@@ -89,14 +107,17 @@ def build_assignment_payload(
     if expires_at is not None:
         validate_expiration(expires_at, "expires_at")
     validate_credit_ceiling(payload.get("max_total_credits"))
-    copy_receivers = payload.get("copy_receivers")
+    if "copy_receivers" in payload and "copy_receiver_ids" in payload:
+        raise ValidationError("Use copy_receiver_ids or copy_receivers, not both")
+    copy_receivers = payload.get("copy_receiver_ids", payload.get("copy_receivers"))
     if copy_receivers is not None and (
         not isinstance(copy_receivers, list)
         or any(not isinstance(receiver, str) or not receiver.strip() for receiver in copy_receivers)
     ):
-        raise ValidationError("copy_receivers must be a list of signer IDs")
+        raise ValidationError("copy_receiver_ids must be a list of signer IDs")
+    validate_reminder(payload.get("reminder"))
 
-    if not signers:
+    if not signers and method == "virtual":
         raise ValidationError(
             "At least one signer is required",
             {"signers": payload.get("signers") or payload.get("signer_ids")},
@@ -109,7 +130,8 @@ def build_assignment_payload(
             "method": method,
             "message": payload.get("message"),
             "expires_at": payload.get("expires_at"),
-            "copy_receivers": copy_receivers,
+            "copy_receiver_ids": copy_receivers,
+            "reminder": payload.get("reminder"),
             "entries": entries,
             "max_total_credits": payload.get("max_total_credits"),
         }
@@ -125,24 +147,19 @@ def build_assignment_payload(
             )
         if not allow_signers_without_id:
             _validate_signer_steps(normalised)
-            capacities: dict[str, str] = {}
-            for signer in normalised:
-                capacity = signer.get("sign_as", "Sign")
-                previous = capacities.setdefault(signer["id"], capacity)
-                if previous != capacity:
-                    raise ValidationError("Each signer must have one sign_as capacity")
+            keys = [signer["id"].strip().casefold() for signer in normalised]
+            if len(keys) != len(set(keys)):
+                raise ValidationError("Each signer may be listed only once")
         body["signers"] = normalised
     if entries is not None and not allow_signers_without_id:
         _validate_collect_entries(entries)
         if method == "collect":
-            signer_ids = [signer["id"] for signer in body.get("signers", [])]
+            signer_ids = {signer["id"] for signer in body.get("signers", [])}
             field_signers = {field["signer_id"] for entry in entries for field in entry["fields"]}
-            if len(signer_ids) != len(set(signer_ids)):
-                raise ValidationError("Collect signer IDs must be unique")
-            if field_signers != set(signer_ids):
-                raise ValidationError(
-                    "Every collect signer must own a field; field owners must be listed"
-                )
+            if not field_signers:
+                raise ValidationError("collect assignments require at least one field")
+            if not signer_ids <= field_signers:
+                raise ValidationError("Every listed collect signer must own a field")
     return body
 
 
@@ -329,8 +346,9 @@ class AssignmentResource(BaseResource):
          "signing_urls": [{"signer_id": "signer-id", "embedded": false,
                            "url": "https://api.example/sign/document-id"}]}
 
-    ``copy_receivers`` entries are objects, but the current OpenAPI does not
-    define fields for those objects. Virtual/legacy items may return an empty
+    ``copy_receivers`` reports the signers requested as ``copy_receiver_ids``;
+    its entries are objects whose fields the OpenAPI document does not
+    define. Virtual/legacy items may return an empty
     or non-object ``display_settings`` value; collect items use the object shown.
     Embedded signers have ``embedded: true`` and ``url: null`` in
     ``signing_urls``; mint a fresh iframe URL with :meth:`create_embed_session`.
@@ -370,7 +388,8 @@ class AssignmentResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /assignments`` — list the account's assignments.
 
-        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``) and
+        ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
+        default, at most 50 — a larger value answers 50 a page) and
         ``sort``: ``created_at`` (default, oldest first), ``expires_at`` or
         ``id``; prefix with ``-`` for descending order. The explicit or
         client-default account is sent as ``accountId``, required unless the
@@ -419,7 +438,17 @@ class AssignmentResource(BaseResource):
 
         ``payload`` may contain ``method`` (``virtual``/``collect``),
         ``signers``, ``signer_ids`` (legacy alias), ``message``, ``expires_at``,
-        ``copy_receivers``, ``max_total_credits``, and (collect-only) ``entries``.
+        ``copy_receiver_ids``, ``reminder``, ``max_total_credits``, and
+        (collect-only) ``entries``. ``copy_receiver_ids`` lists the workspace
+        signers who receive a copy of the signed document; an empty or unknown
+        ID answers ``400``. The legacy key ``copy_receivers`` is accepted and
+        sent as ``copy_receiver_ids``; sending both is refused before the
+        request. ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none):
+        automatic e-mail reminders to each Email-notified signer who has not
+        signed, at most 5 per signer, charged as a manual e-mail reminder. It
+        is set on creation only and needs a plan with automatic reminders
+        (``403`` ``PlanRestricted`` otherwise, the free plan included); any
+        other value is refused before the request (the API answers ``400``).
         ``max_total_credits`` is a finite nonnegative number (numeric text is
         accepted); pass the last estimate's ``total_credits`` to cap spending.
         A higher cost returns HTTP 409 ``CreditCeilingExceeded`` without charges.
@@ -438,8 +467,9 @@ class AssignmentResource(BaseResource):
         for full normalization rules.
 
         Verification and notification are coupled; send one, both or neither
-        and the missing side is inferred (neither means ``Email``). Each signer
-        takes exactly one notification method, checked before the request:
+        and the missing side is inferred (neither means ``Email``).
+        ``notification_methods`` holds one method, or is empty or omitted to
+        have it inferred; two are refused before the request:
 
         ============================  ====================  ===========================
         ``verification_method``       ``notification``      Signer needs
@@ -451,13 +481,20 @@ class AssignmentResource(BaseResource):
         ``IdDocumentFaceMatchBasic``  Email or Whatsapp     a valid CPF (CNPJ refused)
         ============================  ====================  ===========================
 
-        The plan must include each method sent (``403`` ``PlanRestricted``); a
-        free workspace takes at most three signers (``403``
-        ``FreePlanSignerLimit``). ``expires_at`` accepts an ISO 8601
+        The plan must include each method sent, embedded signing and
+        automatic reminders (``403`` ``PlanRestricted``); a free workspace is
+        held to its signer limit (``403`` ``FreePlanSignerLimit``). On the free plan, ``429``
+        ``FreePlanEmailLimit`` means the invitations do not fit the daily
+        signer e-mail limit now (``ApiError.retry_after`` gives the seconds
+        until they do; more invitations than the whole daily limit answer
+        ``429`` without a code), and ``503`` means the limit could not be
+        checked: nothing is kept or charged in either case. ``expires_at``
+        accepts an ISO 8601
         timestamp (a missing offset means UTC) or a date (23:59 UTC that day).
         Numeric values/text are Unix seconds; fractions are dropped by the API.
         None, zero and empty text mean no expiration. The server requires a
-        nonzero expiration at least one hour in the future.
+        nonzero expiration at least one hour in the future and no later than
+        ``2106-02-07T06:28:15Z``.
 
         Example request body (JSON)::
 
@@ -467,7 +504,9 @@ class AssignmentResource(BaseResource):
               "signers": [
                 {"id": "1031ff86...", "verification_method": "Email",
                  "notification_methods": ["Email"], "step": 1}
-              ]
+              ],
+              "copy_receiver_ids": ["copy-signer-id"],
+              "reminder": "weekly"
             }
 
         A complete ``collect`` request places fields on document pages::
@@ -495,8 +534,12 @@ class AssignmentResource(BaseResource):
         ``fontFamily`` and ``backgroundColor`` are optional. Local validation
         checks geometry and field keys; page bounds require the dimensions from
         ``documents.get()`` and must be checked by the caller.
-        Each collect signer must appear once in ``signers`` and own at least
-        one field; all field owners must be among those signers.
+        ``signers`` is optional for ``collect``: the signers are the field
+        owners. A signer listed there (to set its methods, step, capacity or
+        ``embedded``) must own at least one field, matched by exact ID (the
+        API compares these case-sensitively). A collect assignment needs at
+        least one placed field. In either method a signer
+        may be listed only once.
 
         ``DigitalCertificate`` signers require ``method="virtual"``. A collect
         assignment raises :class:`~assinafy.errors.ValidationError` with the
@@ -531,7 +574,7 @@ class AssignmentResource(BaseResource):
         doc_id = self._path_id(document_id, "Document ID")
         body = build_assignment_payload(payload)
         self._logger.info(
-            "Creating assignment", {"document_id": doc_id, "signers": len(body["signers"])}
+            "Creating assignment", {"document_id": doc_id, "signers": len(body.get("signers", []))}
         )
         return self._call_dict(
             "Failed to create assignment",
@@ -545,15 +588,17 @@ class AssignmentResource(BaseResource):
     ) -> dict[str, Any]:
         """``POST /documents/{document_id}/assignments/estimate-cost``.
 
-        The published body accepts optional ``method``, ``entries``, and signer
+        Prices an assignment without creating it; OAuth applications need
+        ``documents:write``. The published body accepts optional ``method``,
+        ``entries``, and signer
         pricing descriptors containing ``verification_method`` and
-        ``notification_methods``, plus ``sign_as`` (capacity).
+        ``notification_methods``, plus ``sign_as`` (capacity). A descriptor's
+        ``id``, ``step`` and ``embedded`` are accepted and left out of the wire
+        body, so the signer list of :meth:`create` can be priced as it is.
         The document marks ``signers`` required only
         for ``virtual``, but the API prices per signer in both modes and
         rejects a signer-less estimate with ``400``, so the SDK requires at
-        least one signer locally. Legacy signer IDs are accepted as input but
-        are omitted from the wire body because they are not part of the current
-        estimate contract. Collect estimate ``entries`` are objects with no
+        least one signer locally. Collect estimate ``entries`` are objects with no
         published member schema, so their keys are forwarded; the placement
         validation used by :meth:`create` does not apply to pricing descriptors.
         ``DigitalCertificate`` signers require ``method="virtual"``; a collect
@@ -577,6 +622,10 @@ class AssignmentResource(BaseResource):
              "document_balance": 66, "credit_balance": 0,
              "has_sufficient_resources": true, "blocking_reason": null,
              "message": null}
+
+        ``blocking_reason`` is ``PendingPayment``, ``InsufficientDocuments``,
+        ``InsufficientCredits`` or null. Both balances are null when the
+        account's documents or credits are not limited.
         """
         doc_id = self._path_id(document_id, "Document ID")
         body = _build_estimate_payload(payload)
@@ -596,13 +645,14 @@ class AssignmentResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /documents/{document_id}/assignments/{assignment_id}/reset-expiration``.
 
-        ``expires_at`` accepts an ISO 8601 timestamp (e.g.
-        ``2030-08-03T21:00:00Z``), a date, Unix seconds (number or numeric text),
-        or ``None``/zero/empty text to clear the expiration. Numeric fractions
-        are dropped by the API. An offset is honored; without one the timestamp is UTC, and a date
+        ``expires_at`` is an ISO 8601 timestamp (e.g.
+        ``2030-08-03T21:00:00Z``) or date, or ``None`` to clear the expiration.
+        An offset is honored; without one the timestamp is UTC, and a date
         means 23:59 UTC that day. The API requires at least one hour in the
         future and rejects changes after the document closes. The key is always
-        sent so the server can apply the change.
+        sent, ``None`` as JSON ``null``. The published body takes only those two
+        forms; Unix seconds (number or numeric text), zero and empty text are
+        also accepted here and passed through unchanged.
 
         Example request body (JSON)::
 
@@ -856,6 +906,9 @@ class AssignmentResource(BaseResource):
 
         Lists the rendered WhatsApp notification messages sent for the
         assignment (header/body/buttons text exactly as the signer sees them).
+        OAuth applications need the ``documents:read`` scope. ``404`` when the
+        document is not in the workspace or belongs to a team the member does
+        not see.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -895,7 +948,6 @@ class AssignmentResource(BaseResource):
         Complete response example (``data`` envelope unwrapped)::
 
             {"id": "verification-id", "status": "InReview",
-             "provider": "AssinafyVerify",
              "verification_method": "IdDocumentFaceMatchBasic",
              "reason_codes": [{"code": "NAME_MISMATCH",
                                "description": "Registered and document names differ"}],
@@ -978,7 +1030,6 @@ class AssignmentResource(BaseResource):
         Response: the complete :meth:`identity_verification` shape, for example::
 
             {"id": "verification-id", "status": "Approved",
-             "provider": "AssinafyVerify",
              "verification_method": "IdDocumentFaceMatchBasic",
              "reason_codes": [], "evidence_available": true,
              "expected": null, "document": null, "matches": null,

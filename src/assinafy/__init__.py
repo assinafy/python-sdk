@@ -21,6 +21,7 @@ from .resources.scheduled_sends import ScheduledSendResource
 from .resources.signer_documents import SignerDocumentResource
 from .resources.signers import SignerResource
 from .resources.tags import TagResource
+from .resources.teams import TeamResource
 from .resources.templates import TemplateResource
 from .resources.users import UserResource
 from .resources.webhooks import WebhookResource
@@ -39,8 +40,10 @@ from .types import (
     OAuthScope,
     OAuthTokenTypeHint,
     PushPreferenceCode,
+    ReminderFrequency,
     SignerCapacity,
     SignerReference,
+    TeamVisibility,
     VerificationMethod,
     WebhookEventType,
 )
@@ -71,12 +74,15 @@ __all__ = [
     "OAuthScope",
     "OAuthTokenTypeHint",
     "PushPreferenceCode",
+    "ReminderFrequency",
     "ScheduledSendResource",
     "SignerCapacity",
     "SignerDocumentResource",
     "SignerReference",
     "SignerResource",
     "TagResource",
+    "TeamResource",
+    "TeamVisibility",
     "TemplateResource",
     "UserResource",
     "ValidationError",

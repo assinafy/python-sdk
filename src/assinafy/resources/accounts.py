@@ -13,11 +13,27 @@ from ..utils import (
     normalize_expand,
     stats_params,
     validate_boolean_preferences,
+    validate_email,
 )
 from .base import BaseResource
 
 _NOTIFICATION_SENDERS = frozenset({"User", "Account"})
 _ACCOUNT_EXPANSIONS = frozenset({"signing_features"})
+_ADDRESS_FIELDS = frozenset(
+    {"line1", "line2", "house_number", "neighborhood", "city", "state", "postal_code"}
+)
+_CUSTOMER_FIELDS = frozenset(
+    {
+        "name",
+        "taxpayer_id",
+        "phone_number",
+        "email",
+        "municipal_inscription",
+        "state_inscription",
+        "company",
+        "address",
+    }
+)
 
 
 class AccountResource(BaseResource):
@@ -51,10 +67,14 @@ class AccountResource(BaseResource):
         """``POST /accounts`` — create a workspace.
 
         Sends ``{"name": "Acme"}`` and, when provided,
-        ``notification_sender_type`` (``"User"`` or ``"Account"``). It is
-        optional; setting it later with :meth:`update` provides broad deployment
-        compatibility. Returns the complete account payload
-        documented on :class:`AccountResource`.
+        ``notification_sender_type``: who signers see as the sender of this
+        workspace's notifications. ``"User"`` (the default) shows the document
+        owner's name; ``"Account"`` shows the workspace's name. It can also be
+        set later with :meth:`update`. The authenticated user owns the new
+        workspace. An additional workspace requires owning one with an active
+        paid subscription or an active contract; otherwise the API answers
+        ``403`` with code ``FreeWorkspaceLimit``. Returns the complete account
+        payload documented on :class:`AccountResource`.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -80,10 +100,13 @@ class AccountResource(BaseResource):
         :class:`AccountResource`, plus ``limits`` for the current plan.
         ``limits.webhook_endpoints`` is 1 or 3; other limit keys may be added.
         This field is absent from account lists. OAuth requires ``account:read``.
-        ``expand="signing_features"`` adds boolean DigitalCertificate,
-        VerificationIdDocumentFaceMatchBasic, WhatsappNotification,
-        VerificationBypass and Embed keys under ``signing_features``. These
-        indicate plan eligibility; credits and assignment rules still apply.
+        ``expand="signing_features"`` adds ``signing_features``, with the
+        boolean keys ``DigitalCertificate``,
+        ``VerificationIdDocumentFaceMatchBasic``, ``WhatsappNotification`` and
+        ``Embed``; other keys may appear and should be ignored. ``false`` means
+        the matching verification or notification method (or embedded signing)
+        answers ``403``; ``true`` indicates plan eligibility only: credits and
+        assignment rules still apply.
 
         Request body: none.
 
@@ -93,7 +116,12 @@ class AccountResource(BaseResource):
              "primary_color": "aabbcc", "secondary_color": "112233",
              "notification_sender_type": "User", "roles": ["owner"],
              "is_delete_allowed": true, "limits": {"webhook_endpoints": 1},
+             "signing_features": {"DigitalCertificate": true,
+                                  "VerificationIdDocumentFaceMatchBasic": false,
+                                  "WhatsappNotification": true, "Embed": false},
              "created_at": "2026-06-03T03:54:16Z"}
+
+        ``signing_features`` is present only when expanded.
         """
         params = clean_params({"expand": normalize_expand(expand, _ACCOUNT_EXPANSIONS)})
         acc_id = self._account_id(account_id)
@@ -103,17 +131,22 @@ class AccountResource(BaseResource):
         )
 
     def usage(self, account_id: str | None = None) -> dict[str, Any]:
-        """``GET /accounts/{account_id}/usage`` — read plan and balances.
+        """``GET /accounts/{account_id}/usage`` — read plan, balances and features.
 
-        No request body. Billing data is unavailable to third-party OAuth
-        applications (403), regardless of scope. Response::
+        No request body. Every member can read it. Billing data is unavailable
+        to third-party OAuth applications (403), regardless of scope. Response::
 
-            {"plan": "Pro", "documents_renewal_date": "2026-12-01",
+            {"plan": "Pro", "type": "plan",
+             "documents_renewal_date": "2026-12-01",
              "balances": {"documents": {"balance": 100, "limit": 100, "spent": 0},
-                          "credits": {"balance": 10, "limit": null, "spent": 0}}}
+                          "credits": {"balance": 10, "limit": null, "spent": 0}},
+             "features": [{"id": "feature-id", "code": "WhatsappNotification",
+                           "name": "WhatsApp Notification"}]}
 
-        Plan and renewal date can be null. A null balance means unlimited;
-        a null limit means no cycle limit or unlimited.
+        ``type`` is ``plan`` (standard) or ``custom_contract``. Plan and renewal
+        date can be null. A null balance means unlimited; a null limit means no
+        cycle limit or unlimited. ``features`` lists what the subscription
+        includes.
         """
         acc_id = self._account_id(account_id)
         return self._call_dict(
@@ -159,6 +192,10 @@ class AccountResource(BaseResource):
         Returns the full policy shown in :meth:`notification_policy`, including
         ``editable`` and all event flags. Unknown fields/codes, non-boolean values
         and an empty update are rejected before sending.
+
+        Raises:
+            ValidationError: Also when the body has nothing to change, such as
+                ``{"events": {}}`` alone.
         """
         if not isinstance(payload, dict) or not payload:
             raise ValidationError("Notification policy must be a non-empty mapping")
@@ -171,6 +208,8 @@ class AccountResource(BaseResource):
                 validate_boolean_preferences(payload["events"], NOTIFICATION_POLICY_CODES)
         if "owners_receive_all" in payload and not isinstance(payload["owners_receive_all"], bool):
             raise ValidationError("owners_receive_all must be boolean")
+        if not payload.get("events") and "owners_receive_all" not in payload:
+            raise ValidationError("Notification policy update has nothing to change")
         acc_id = self._account_id(account_id)
         return self._call_dict(
             "Failed to update notification policy",
@@ -199,8 +238,9 @@ class AccountResource(BaseResource):
         origin, without a path, query, fragment, credentials or wildcard; HTTP
         is allowed only for localhost and 127.0.0.1. A trailing slash is accepted.
         The server lowercases hosts and removes the slash and default port.
-        Duplicate origins or more than ten entries return 400. Requires Embed;
-        OAuth applications are refused. Response::
+        An invalid or already registered origin, or an eleventh entry, returns
+        400. Without the Embed plan feature the API answers 403 with code
+        ``PlanRestricted``; OAuth applications are refused. Response::
 
             {"id": "origin-id", "origin": "https://app.example.com",
              "created_at": "2026-11-04T12:05:00Z"}
@@ -218,10 +258,13 @@ class AccountResource(BaseResource):
         """``PUT /accounts/{account_id}/embed-origins/{origin_id}`` — replace an origin.
 
         Sends ``{"origin": "https://app.example.com"}``, retaining the entry ID.
-        Validation, plan and OAuth rules are the same as :meth:`add_embed_origin`.
-        Returns ``{"id": "origin-id", "origin": "https://app.example.com",
-        "created_at": "2026-11-04T12:05:00Z"}``; another entry with the same
-        origin returns 400, and a missing ID returns 404.
+        The origin rules are the same as :meth:`add_embed_origin`. An invalid
+        origin, or one another entry already has, returns 400; a missing ID
+        returns 404. Without the Embed plan feature the API answers 403 with
+        code ``PlanRestricted``; OAuth applications are refused. Response::
+
+            {"id": "origin-id", "origin": "https://app.example.com",
+             "created_at": "2026-11-04T12:05:00Z"}
         """
         _validate_embed_origin(origin)
         acc_id = self._account_id(account_id)
@@ -288,8 +331,17 @@ class AccountResource(BaseResource):
 
         When ``force=True``, sends ``{"force": true}`` to cancel an active
         paid subscription and proceed; otherwise the JSON body is omitted.
-        OpenAPI returns ``data: []`` on success; the SDK maps that empty result
+        The API returns ``data: []`` on success; the SDK maps that empty result
         to ``None``.
+
+        A blocked deletion answers ``400`` with a ``restrictions`` list beside
+        ``message`` (read it from :attr:`ApiError.response_data`), one
+        ``{"code": ..., "message": ...}`` entry per blocker. ``code`` is
+        ``ActivePaidSubscription``, ``PendingDocuments`` (only together with
+        ``ActivePaidSubscription``) or ``SharedWorkspacePaidPlan``. ``force``
+        lifts the first two; ``SharedWorkspacePaidPlan`` belongs to user
+        deletion and is not lifted by it. An OAuth application token, a
+        deactivated membership or an insufficient role answers ``403``.
         """
         if not isinstance(force, bool):
             raise ValidationError("force must be boolean")
@@ -331,10 +383,8 @@ class AccountResource(BaseResource):
               "documents_sent": 37, "signature_requests": 61,
               "signature_requests_notification_email": 55,
               "signature_requests_notification_whatsapp": 18,
-              "signature_requests_notification_bypass": 3,
               "signature_requests_verification_email": 48,
               "signature_requests_verification_whatsapp": 6,
-              "signature_requests_verification_bypass": 3,
               "signature_requests_verification_digital_certificate": 4,
               "signature_requests_viewed": 44,
               "signature_requests_completed": 52,
@@ -342,8 +392,16 @@ class AccountResource(BaseResource):
 
         Request body: none.
 
-        Query: ``granularity=monthly`` (default), or
-        ``granularity=daily&month=2026-06``; daily queries require ``month``.
+        Query: ``granularity=monthly`` (default; the last 12 months, most
+        recent first), or ``granularity=daily&month=2026-06``; daily queries
+        require ``month``. ``period`` is ``YYYY-MM`` or ``YYYY-MM-DD`` and the
+        series is zero-filled. The ``notification_*`` counters count a signer
+        once per channel, so they add up to at least ``signature_requests``;
+        each request has exactly one ``verification_*`` method.
+
+        In a workspace with teams, only a member who sees every team (an owner,
+        or a credential an owner made workspace-wide) can read these; anyone
+        else receives ``403``. OAuth requires ``account:read``.
         """
         acc_id = self._account_id(account_id)
         params = stats_params(granularity, month)
@@ -399,6 +457,94 @@ class AccountResource(BaseResource):
             "Failed to delete account logo",
             lambda: self._http.delete(f"accounts/{acc_id}/logo"),
         )
+
+    def customer(self, account_id: str | None = None) -> dict[str, Any]:
+        """``GET /accounts/{account_id}/customer`` — read the workspace's identity.
+
+        The person or company behind the workspace: CPF or CNPJ, legal name,
+        address and contact. Before an identity is saved every field is null,
+        including every field of ``address``. Owners only; other members and
+        OAuth applications (whatever their scopes) receive 403. Request body:
+        none.
+
+        Example response (``data`` envelope unwrapped)::
+
+            {"id": "customer-id", "taxpayer_id": "12345678000195",
+             "name": "Example Clinic", "phone_number": "48999999999",
+             "email": "billing@example.com", "municipal_inscription": null,
+             "state_inscription": "ISENTO", "company": "Example Clinic LTDA",
+             "address": {"line1": "Rua das Flores", "line2": null,
+                         "house_number": "123", "neighborhood": "Centro",
+                         "city": "Criciúma", "state": "SC", "postal_code": "88800000"},
+             "created_at": "2026-12-10T12:00:00Z", "updated_at": "2026-12-10T12:00:00Z"}
+
+        ``taxpayer_id`` is a CPF (11 digits) or a CNPJ (14 characters, possibly
+        alphanumeric). ``created_at`` is null until an identity exists. Keys
+        beyond these, such as ``resource`` and ``observation``, may appear.
+        """
+        acc_id = self._account_id(account_id)
+        return self._call_dict(
+            "Failed to fetch account identity",
+            lambda: self._http.get(f"accounts/{acc_id}/customer"),
+        )
+
+    def update_customer(
+        self, payload: dict[str, Any], account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``PUT /accounts/{account_id}/customer`` — save the workspace's identity.
+
+        The first call creates the identity and must send ``name``,
+        ``taxpayer_id`` (CPF, or CNPJ that may be alphanumeric), ``phone_number``,
+        ``email`` and ``address`` with ``line1``, ``house_number``,
+        ``neighborhood`` and ``postal_code``; later calls send only what
+        changes. ``municipal_inscription``, ``state_inscription``, ``company``,
+        ``address.line2``, ``address.city`` and ``address.state`` are optional.
+        Owners only; OAuth applications receive 403. Unknown fields and
+        non-string values are rejected before sending; ``None`` is omitted.
+
+        Example request body (JSON)::
+
+            {"name": "Example Clinic", "taxpayer_id": "12345678000195",
+             "phone_number": "48999999999", "email": "billing@example.com",
+             "company": "Example Clinic LTDA",
+             "address": {"line1": "Rua das Flores", "house_number": "123",
+                         "neighborhood": "Centro", "postal_code": "88800000"}}
+
+        Example response (``data`` envelope unwrapped): the identity shape
+        shown in :meth:`customer`.
+        """
+        body = _customer_payload(payload, _CUSTOMER_FIELDS, "account identity")
+        if not body:
+            raise ValidationError("At least one account identity field is required")
+        acc_id = self._account_id(account_id)
+        return self._call_dict(
+            "Failed to update account identity",
+            lambda: self._http.put(f"accounts/{acc_id}/customer", json=body),
+        )
+
+
+def _customer_payload(payload: Any, fields: frozenset[str], label: str) -> dict[str, Any]:
+    """Validate an identity (or its nested ``address``) mapping of optional strings."""
+    if not isinstance(payload, dict):
+        raise ValidationError(f"{label} must be a mapping")
+    unknown = payload.keys() - fields
+    if unknown:
+        raise ValidationError(f"Unknown {label} fields: {', '.join(sorted(unknown))}")
+    body: dict[str, Any] = {}
+    for key, value in payload.items():
+        if value is None:
+            continue
+        if key == "address":
+            address = _customer_payload(value, _ADDRESS_FIELDS, "address")
+            if address:
+                body[key] = address
+        elif not isinstance(value, str):
+            raise ValidationError(f"{key} must be a string")
+        else:
+            body[key] = value
+    if "email" in body:
+        validate_email(body["email"])
+    return body
 
 
 def _validate_notification_sender(value: Any) -> None:

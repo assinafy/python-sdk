@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from assinafy.client import AssinafyClient
-from assinafy.errors import ApiError, NetworkError, ValidationError
+from assinafy.errors import ApiError, AssinafyError, NetworkError, ValidationError
 from assinafy.resources.oauth import DEFAULT_ISSUER, OAuthResource
 
 CALLBACK = "https://myapp.example/oauth/callback"
@@ -103,10 +103,10 @@ class TestStartAuthorization:
         assert start["authorization_url"].startswith("https://auth.example.test/custom/authorize?")
 
     def test_resource_defaults_to_the_configured_api_origin(self) -> None:
-        client = AssinafyClient(base_url="https://sandbox.assinafy.com.br/v1")
+        client = AssinafyClient(base_url="https://api.example.test/v1")
         start = client.oauth("client-id").start_authorization(CALLBACK, ["documents:read"])
 
-        assert start["resource"] == "https://sandbox.assinafy.com.br"
+        assert start["resource"] == "https://api.example.test"
         client.close()
 
     @pytest.mark.parametrize(
@@ -496,7 +496,8 @@ class TestDiscovery:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request)
-            return httpx.Response(200, json={})
+            origin = "https://example.test"
+            return httpx.Response(200, json={"resource": origin, "issuer": origin})
 
         with AssinafyClient(api_key="workspace-key", base_url="https://example.test") as client:
             client._http._transport = httpx.MockTransport(handler)
@@ -535,7 +536,7 @@ class TestDiscovery:
 
         def handler(request: httpx.Request) -> httpx.Response:
             seen.append(request)
-            return httpx.Response(200, json={"issuer": DEFAULT_ISSUER})
+            return httpx.Response(200, json={"issuer": f"https://{request.url.host}"})
 
         oauth = _oauth(handler)
 
@@ -550,16 +551,31 @@ class TestDiscovery:
             "https://auth.example.test/.well-known/oauth-authorization-server"
         )
 
+    @pytest.mark.parametrize(
+        ("method", "document"),
+        [
+            ("protected_resource_metadata", {"resource": "https://attacker.example.test"}),
+            ("authorization_server_metadata", {"issuer": "https://attacker.example.test"}),
+            ("authorization_server_metadata", {}),
+        ],
+    )
+    def test_rejects_a_document_for_another_origin(
+        self, method: str, document: dict[str, str]
+    ) -> None:
+        oauth = _oauth(lambda request: httpx.Response(200, json=document))
+        with pytest.raises(AssinafyError, match="does not match"):
+            getattr(oauth, method)()
+
     @pytest.mark.parametrize("issuer", ["http://auth.example.test", "", "auth.example.test", 7])
     def test_rejects_an_unusable_issuer(self, issuer: Any) -> None:
         with pytest.raises(ValidationError, match="OAuth issuer"):
             _oauth().authorization_server_metadata(issuer)
 
-    def test_sandbox_deployments_surface_the_404(self) -> None:
+    def test_undeployed_metadata_surfaces_the_404(self) -> None:
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(404, json={"status": 404, "message": "Página não encontrada."})
 
-        client = AssinafyClient(base_url="https://sandbox.assinafy.com.br/v1")
+        client = AssinafyClient(base_url="https://api.example.test/v1")
         client._http._transport = httpx.MockTransport(handler)
 
         with pytest.raises(ApiError) as excinfo:

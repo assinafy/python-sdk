@@ -71,7 +71,10 @@ class WebhookResource(BaseResource):
         defaults to ``True``. Pass an explicit ``events=[]`` to genuinely clear
         all events (it is not treated as "omitted"). New or changed URLs must
         use HTTPS and resolve to a public address; unchanged legacy HTTP URLs
-        remain accepted. The API validates this distinction. OAuth requires
+        remain accepted. The API validates this distinction. A current
+        subscription whose ``url`` is null counts as no endpoint, so the
+        defaults apply. ``events`` cannot include ``webhook_test``, which no
+        endpoint can subscribe to; use :meth:`test_endpoint`. OAuth requires
         ``webhooks:write``; filling omitted values also needs ``account:read``.
 
         Example request body (JSON)::
@@ -101,11 +104,13 @@ class WebhookResource(BaseResource):
         events = payload.get("events")
         is_active = payload.get("is_active")
         if events is None or is_active is None:
-            current = self.get(acc_id)
+            # The subscription read answers an all-null object when no endpoint exists.
+            current = self.get(acc_id) or {}
+            exists = current.get("url") is not None
             if events is None:
-                events = current.get("events") if current else _DEFAULT_EVENTS
+                events = current.get("events") if exists else _DEFAULT_EVENTS
             if is_active is None:
-                is_active = current.get("is_active", True) if current else True
+                is_active = current.get("is_active", True) if exists else True
 
         body = {
             "url": payload["url"],
@@ -126,6 +131,9 @@ class WebhookResource(BaseResource):
         OAuth requires ``account:read``. Accounts with several endpoints use
         :meth:`list_endpoints`. Returns
         ``None`` when the API answers 404; otherwise the configured fields.
+        ``url``, ``email`` and ``updated_at`` are null when the account has no
+        endpoint. ``held_since`` is a Unix timestamp in seconds, or null while
+        deliveries run.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -202,9 +210,14 @@ class WebhookResource(BaseResource):
         strings), ``endpoint_id`` (restrict to one endpoint), ``from`` / ``to``
         (Unix-second timestamps), and standard pagination keys (``page``,
         ``per_page``, sent as ``per-page``). Returns
-        ``{"data": [...], "meta": {...}}``. OAuth requires ``documents:read``.
+        ``{"data": [...], "meta": {...}}``. ``per-page`` is 20 by default and
+        at most 50; a larger value answers 50. OAuth requires ``documents:read``.
         History is retained for seven days; ``will_retry`` reports whether
-        another attempt follows this entry.
+        another attempt follows this entry. ``payload`` and ``response_body``
+        are null unless the caller is an owner of the workspace. ``kind`` is
+        ``scheduled``, ``probe`` or ``manual``; ``endpoint_id`` is null once
+        that endpoint is deleted. In a workspace with teams, a member who does
+        not see every team receives ``403``.
 
         Example response (``data`` envelope unwrapped, ``meta`` from
         ``x-pagination-*`` headers)::
@@ -241,12 +254,15 @@ class WebhookResource(BaseResource):
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/webhooks/{dispatch_id}/retry``.
 
-        Forces redelivery of a single webhook dispatch (useful after the
-        circuit breaker pauses delivery). ``dispatch_id`` is the hex-string
-        ``id`` from :meth:`list_dispatches`. Returns the newly created webhook
-        entry (same shape as a ``list_dispatches`` item). A successful delivery
-        lifts the endpoint's hold. OAuth requires ``webhooks:write``.
-        Request body: none.
+        Sends the entry's event to the entry's endpoint once, immediately, even
+        while the endpoint is held. ``dispatch_id`` is the hex-string ``id``
+        from :meth:`list_dispatches`. Returns the newly created webhook entry
+        (same shape as a ``list_dispatches`` item). A successful delivery
+        lifts the endpoint's hold. The API answers ``400`` when the endpoint is
+        inactive, when it no longer subscribes to the event type, or for a
+        failed ``webhook_test`` entry (send another test with
+        :meth:`test_endpoint`), and ``404`` for an entry outside this account.
+        OAuth requires ``webhooks:write``. Request body: none.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -308,7 +324,9 @@ class WebhookResource(BaseResource):
 
         ``url``, ``email`` and ``events`` are required; ``name``, ``is_active``
         (default ``true``) and ``signing_enabled`` (default ``false``) are
-        optional. An account can have 1 endpoint, or up to 3 on paid plans;
+        optional. ``events`` takes names from :meth:`list_event_types` and
+        cannot include ``webhook_test`` (use :meth:`test_endpoint`). An
+        account can have 1 endpoint, or up to 3 on paid plans;
         creating one past the limit raises :class:`~assinafy.errors.ApiError`
         with status ``403``, and a ``url`` another endpoint already uses raises
         status ``400``. The URL must use HTTPS and resolve to a public address;
@@ -376,7 +394,9 @@ class WebhookResource(BaseResource):
         """``PUT /accounts/{account_id}/webhooks/endpoints/{endpoint_id}`` — change an endpoint.
 
         Only the fields sent are updated. Accepts ``url``, ``email``,
-        ``events``, ``name``, ``is_active`` and ``signing_enabled``. Turning
+        ``events`` (never ``webhook_test``), ``name`` (any string, including ``""``),
+        ``is_active`` and ``signing_enabled``. ``url`` cannot be one another
+        endpoint of the workspace uses (``400``). Turning
         ``signing_enabled`` on generates a secret when the endpoint has none
         and keeps the current one otherwise; turning it off discards the
         secret. A newly generated secret appears once as ``secret`` in this
@@ -582,8 +602,10 @@ def _validate_webhook_fields(payload: Any, allowed: set[str], *, required: tuple
         or any(not isinstance(event, str) or not event for event in payload["events"])
     ):
         raise ValidationError("Webhook events must be a list of event names")
-    if "name" in payload and (not isinstance(payload["name"], str) or not payload["name"].strip()):
-        raise ValidationError("Webhook name must be a non-empty string")
+    if "webhook_test" in payload.get("events", []):
+        raise ValidationError("webhook_test cannot be subscribed; use test_endpoint()")
+    if "name" in payload and not isinstance(payload["name"], str):
+        raise ValidationError("Webhook name must be a string")
     for flag in ("is_active", "signing_enabled"):
         if flag in payload and not isinstance(payload[flag], bool):
             raise ValidationError(f"Webhook {flag} must be boolean")

@@ -107,3 +107,14 @@ def test_name_limit_applies_after_whitespace_is_collapsed() -> None:
     name = "  " + "x" * 64 + "  "
     TagResource(http, "acc").create({"name": name})
     assert http.last_kwargs["json"] == {"name": name}
+
+
+def test_update_omits_a_none_name() -> None:
+    class MockHttp:
+        def put(self, url: str, **kwargs: object) -> object:
+            self.json = kwargs["json"]
+            return make_response(make_envelope({"id": "tag-1"}))
+
+    http = MockHttp()
+    TagResource(http, "acc").update("tag-1", {"name": None, "color": "ff0000"})  # type: ignore[arg-type]
+    assert http.json == {"color": "ff0000"}

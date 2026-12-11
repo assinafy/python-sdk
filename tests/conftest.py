@@ -4,6 +4,8 @@ from typing import Any
 
 import httpx
 
+from assinafy import AssinafyClient
+
 
 class MockResponse:
     def __init__(
@@ -44,3 +46,15 @@ def make_response(
 
 def make_envelope(data: Any, status: int = 200) -> dict[str, Any]:
     return {"status": status, "data": data}
+
+
+def recording_client(data: Any, seen: list[httpx.Request]) -> AssinafyClient:
+    """Return an ``AssinafyClient`` whose requests are recorded and answered with ``data``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "message": "", "data": data})
+
+    client = AssinafyClient(api_key="key", account_id="acc")
+    client._http._transport = httpx.MockTransport(handler)
+    return client

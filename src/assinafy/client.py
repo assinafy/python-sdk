@@ -23,6 +23,7 @@ from .resources.scheduled_sends import ScheduledSendResource
 from .resources.signer_documents import SignerDocumentResource
 from .resources.signers import SignerResource
 from .resources.tags import TagResource
+from .resources.teams import TeamResource
 from .resources.templates import TemplateResource
 from .resources.users import UserResource
 from .resources.webhooks import WebhookResource
@@ -57,6 +58,7 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("PUT", "signers/accept-terms"),
         ("PUT", "signers/documents/decline-multiple"),
         ("PUT", "signers/documents/sign-multiple"),
+        ("PUT", "signers/language"),
         ("PUT", "signers/stop-reminders"),
     }
 )
@@ -85,6 +87,22 @@ _BEARER_ONLY_OPERATIONS = frozenset({("GET", "oauth/userinfo")})
 # its route: signer-document listing/search and field validation also accept workspace
 # credentials, which are sent only by the explicit ``*_as_workspace`` methods.
 _SIGNER_ACCESS_CODE_PARAM = "signer-access-code"
+
+
+def _normalized_path(path: str) -> str:
+    """Resolve empty, ``.`` and ``..`` segments of a decoded path, as a server would.
+
+    ``login/``, ``v1//login`` and ``v1/%2e%2e/v1/login`` then match the credential-free
+    ``login`` operation, so no spelling of such a route carries workspace credentials.
+    """
+    segments: list[str] = []
+    for segment in path.split("/"):
+        if segment == "..":
+            if segments:
+                segments.pop()
+        elif segment not in ("", "."):
+            segments.append(segment)
+    return "/".join(segments)
 
 
 class AssinafyClient:
@@ -158,7 +176,7 @@ class AssinafyClient:
                 "because signer access codes and OAuth client secrets are sent even when no "
                 "api_key or token is configured"
             )
-        self._base_path = parsed_base_url.path.rstrip("/")
+        self._base_path = _normalized_path(parsed_base_url.path)
         self._base_origin = (parsed_base_url.scheme, parsed_base_url.host, parsed_base_url.port)
 
         headers: dict[str, str] = {
@@ -194,6 +212,7 @@ class AssinafyClient:
         self.webhooks = WebhookResource(self._http, account_id, self._logger)
         self.templates = TemplateResource(self._http, account_id, self._logger)
         self.tags = TagResource(self._http, account_id, self._logger)
+        self.teams = TeamResource(self._http, account_id, self._logger)
         self.fields = FieldResource(self._http, account_id, self._logger)
         self.webhook_verifier = WebhookVerifier(webhook_secret)
 
@@ -276,7 +295,8 @@ class AssinafyClient:
                 raise ValidationError("Each signer requires email or whatsapp_phone_number")
             assignment_signers.append(
                 {
-                    "id": "pending",
+                    # Distinct placeholders, replaced by the created IDs below.
+                    "id": f"pending-{len(assignment_signers)}",
                     "verification_method": channel,
                     "notification_methods": [channel],
                 }
@@ -287,7 +307,7 @@ class AssinafyClient:
                 "signers": assignment_signers,
                 "message": message,
                 "expires_at": expires_at,
-                "copy_receivers": copy_receivers,
+                "copy_receiver_ids": copy_receivers,
             }
         )
         if wait_for_ready:
@@ -357,14 +377,11 @@ class AssinafyClient:
     def _prepare_request(self, request: httpx.Request) -> None:
         """Apply the SDK identity and protect client credentials."""
         request.headers["User-Agent"] = _USER_AGENT
-        path = request.url.path
-        in_base_path = (
-            not self._base_path or path == self._base_path or path.startswith(f"{self._base_path}/")
-        )
-        if self._base_path and in_base_path:
-            path = path[len(self._base_path) + 1 :]
-        else:
-            path = path.lstrip("/")
+        path = _normalized_path(request.url.path)
+        base = self._base_path
+        in_base_path = not base or path == base or path.startswith(f"{base}/")
+        if base and in_base_path:
+            path = path[len(base) + 1 :]
         operation = (request.method, path)
         in_api = (
             request.url.scheme,

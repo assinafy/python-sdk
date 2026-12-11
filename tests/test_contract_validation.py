@@ -15,7 +15,6 @@ from assinafy.utils import to_sdk_error
 @pytest.mark.parametrize(
     "methods",
     [
-        {"notification_methods": []},
         {"notification_methods": ["Email", "Whatsapp"]},
         {"verification_method": "Email", "notification_methods": ["Whatsapp"]},
         {"verification_method": "Whatsapp", "notification_methods": ["Email"]},
@@ -326,7 +325,6 @@ def test_collect_presentation_requires_strings(field: str) -> None:
 @pytest.mark.parametrize(
     ("signer_ids", "field_signers"),
     [
-        (["signer-1", "signer-1"], ["signer-1"]),
         (["signer-1", "signer-2"], ["signer-1"]),
         (["signer-1"], ["unlisted-signer"]),
         (["signer-1"], []),
@@ -360,6 +358,15 @@ def test_collect_signers_must_be_unique_and_own_the_placed_fields(
             client.assignments.create(
                 "document-id", {"method": "collect", "signers": signer_ids, "entries": entries}
             )
+
+
+def test_empty_notification_methods_are_inferred_by_the_api() -> None:
+    body = build_assignment_payload(
+        {"signers": [{"id": "s", "verification_method": "Whatsapp", "notification_methods": []}]}
+    )
+    assert body["signers"] == [
+        {"id": "s", "verification_method": "Whatsapp", "notification_methods": []}
+    ]
 
 
 def test_collect_allows_multiple_fields_owned_by_one_signer() -> None:

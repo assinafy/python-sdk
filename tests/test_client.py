@@ -70,7 +70,7 @@ class TestAssinafyClient:
 
     @pytest.mark.parametrize(
         "base_url",
-        ["https://api.assinafy.com.br/v1", "https://sandbox.assinafy.com.br/v1"],
+        ["https://api.assinafy.com.br/v1", "https://api.example.test/v1"],
     )
     def test_every_request_uses_versioned_sdk_user_agent(self, base_url: str) -> None:
         requests: list[httpx.Request] = []
@@ -147,11 +147,19 @@ class TestAssinafyClient:
             ("PUT", "documents/doc/signers/confirm-data"),
             ("PUT", "signers/accept-terms"),
             ("PUT", "signers/stop-reminders"),
+            ("PUT", "signers/language"),
             ("POST", "signature"),
             ("GET", "signature/signature"),
             ("GET", "signers/signer/documents/doc/download/original"),
             ("POST", "oauth/token"),
             ("POST", "oauth/revoke"),
+            # Non-canonical spellings of credential-free routes.
+            ("POST", "login/"),
+            ("POST", "https://api.assinafy.com.br/v1//login"),
+            ("GET", "sign/"),
+            ("GET", "documents/hash/verify/"),
+            ("POST", "https://api.assinafy.com.br/v1/%2e%2e/v1/login"),
+            ("POST", "sign/%2e%2e/login"),
         ]
         for method, path in public_routes:
             http.request(method, path)
@@ -229,10 +237,10 @@ class TestAssinafyClient:
         client = AssinafyClient(
             api_key="k",
             account_id="acc",
-            base_url="https://sandbox.assinafy.com.br/v1/",
+            base_url="https://api.example.test/v1/",
         )
         base_url_str = str(client.get_http_client().base_url).rstrip("/")
-        assert base_url_str == "https://sandbox.assinafy.com.br/v1"
+        assert base_url_str == "https://api.example.test/v1"
         client.close()
 
     @pytest.mark.parametrize("base_url", ["", "   ", "ftp://example.com", "https:///v1"])
@@ -552,3 +560,75 @@ def test_invalid_base_url_does_not_expose_input_in_traceback() -> None:
     with pytest.raises(ValidationError) as caught:
         AssinafyClient(base_url=f"https://example.test:{secret}/v1")
     assert secret not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize(
+    "base_url", ["https://h.example.test/api//v1", "https://h.example.test/api/v1/"]
+)
+def test_a_non_canonical_base_path_keeps_workspace_credentials(base_url: str) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "data": {}})
+
+    with AssinafyClient(api_key="workspace-key", base_url=base_url) as client:
+        client._http._transport = httpx.MockTransport(handler)
+        client.get_http_client().get("accounts/acc")
+        client.get_http_client().post("login")
+    assert "X-Api-Key" in seen[0].headers
+    assert "X-Api-Key" not in seen[1].headers
+
+
+_API = "https://api.assinafy.com.br"
+
+
+@pytest.mark.parametrize(
+    ("url", "params", "sends_key"),
+    [
+        ("accounts/acc", None, True),
+        ("accounts/acc//documents", None, True),
+        (f"{_API}/v1/accounts/acc", None, True),
+        ("https://API.assinafy.com.br/v1/accounts/acc", None, True),
+        ("sign/%2E%2E/login", None, False),
+        ("sign%2f..%2flogin", None, False),
+        ("accounts/acc/../../login", None, False),
+        (f"{_API}/v1/../v2/accounts/acc", None, False),
+        (f"{_API}/v1/../.well-known/oauth-protected-resource", None, False),
+        (f"{_API}:8443/v1/accounts/acc", None, False),
+        ("http://api.assinafy.com.br/v1/accounts/acc", None, False),
+        ("https://api.assinafy.com.br.example.test/v1/accounts/acc", None, False),
+        ("accounts/acc", {"signer-access-code": "code"}, False),
+        ("accounts/acc", [("signer-access-code", "a"), ("signer-access-code", "b")], False),
+    ],
+)
+@pytest.mark.parametrize(
+    ("credentials", "header", "value"),
+    [
+        ({"api_key": "workspace-key"}, "X-Api-Key", "workspace-key"),
+        ({"token": "workspace-token"}, "Authorization", "Bearer workspace-token"),
+    ],
+)
+def test_credential_scoping_by_request_shape(
+    url: str,
+    params: object,
+    sends_key: bool,
+    credentials: dict[str, str],
+    header: str,
+    value: str,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "data": {}})
+
+    with AssinafyClient(account_id="acc", **credentials) as client:
+        client._http._transport = httpx.MockTransport(handler)
+        client.get_http_client().post(url, params=params)  # type: ignore[arg-type]
+        client.get_http_client().post("accounts/acc")
+    other = "Authorization" if header == "X-Api-Key" else "X-Api-Key"
+    assert seen[0].headers.get(header) == (value if sends_key else None)
+    assert other not in seen[0].headers
+    # Stripping is per request: the client's next workspace call still carries the credential.
+    assert seen[1].headers.get(header) == value

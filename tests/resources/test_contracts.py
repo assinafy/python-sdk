@@ -486,7 +486,6 @@ def test_missing_document_and_missing_contract_remain_distinguishable(code: str 
         {"notice_period_days": 3651},
         {"notice_period_days": 1.5},
         {"counterparty_name": "x" * 256},
-        {"counterparty_name": "<b>Example</b>"},
         {"counterparty_taxpayer_id": "x" * 21},
         {"owner_id": " "},
         {"parent_document_id": 1},
@@ -498,7 +497,6 @@ def test_missing_document_and_missing_contract_remain_distinguishable(code: str 
         {"metadata": {"x": None}},
         {"metadata": {"x": 1}},
         {"metadata": {"x": "x" * 501}},
-        {"metadata": {"x": "<script>bad</script>"}},
         {"metadata": {"0": "a", "1": "b"}},
         {"metadata": {"0": "a"}},
         {"external_references": {}},
@@ -512,6 +510,7 @@ def test_missing_document_and_missing_contract_remain_distinguishable(code: str 
         {"external_references": [{"system": "crm", "id": " "}]},
         {"external_references": [{"system": "crm", "id": "x" * 256}]},
         {"external_references": [{"system": "crm", "id": "contract-😀"}]},
+        {"counterparty_name": "<b>Example</b>"},
     ],
 )
 def test_invalid_terms_fail_before_http(
@@ -669,3 +668,13 @@ def test_link_terms_and_list_expand_are_sent(
     client.contracts.related("document-id", expand=["document"])
     assert json.loads(requests[0].content) == body
     assert requests[1].url.params["expand"] == "document"
+
+
+def test_plain_angle_brackets_and_metadata_markup_are_text() -> None:
+    from tests.conftest import recording_client
+
+    seen: list[httpx.Request] = []
+    terms = {"counterparty_name": "A < B > C Ltda", "metadata": {"note": "<b>bold</b>"}}
+    with recording_client({"status": "active"}, seen) as client:
+        client.contracts.update("doc", terms)
+    assert json.loads(seen[0].content) == terms

@@ -25,9 +25,11 @@ class TemplateResource(BaseResource):
         """``GET /accounts/{account_id}/templates`` — list workspace templates.
 
         ``params`` accepts the published ``page``, ``per_page`` (sent as
-        ``per-page``), and ``search`` keys. Other keys are forwarded for
-        compatibility with deployments that implement the API's global
-        list-query options.
+        ``per-page``; 20 by default, at most 50, and a larger value answers 50)
+        and ``search`` keys. Other keys are forwarded for compatibility with
+        deployments that implement the API's global list-query options.
+        ``status`` is one of ``uploading``, ``uploaded``, ``processing``,
+        ``ready`` or ``failed``.
 
         Example response (``data`` envelope unwrapped, ``meta`` from
         ``x-pagination-*`` headers)::
