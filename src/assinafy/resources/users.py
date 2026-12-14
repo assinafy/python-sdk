@@ -20,6 +20,7 @@ class UserResource(BaseResource):
         {"id": "user-id", "name": "Example User", "email": "user@example.com",
          "telephone": null, "government_id": null, "is_email_verified": true,
          "has_accepted_terms": true, "language": "en",
+         "is_password_set": true, "is_mfa_enabled": false,
          "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null}
     """
 
@@ -28,10 +29,9 @@ class UserResource(BaseResource):
 
         OpenAPI documents a direct user object containing ``id``, ``name``,
         ``email``, nullable ``telephone`` / ``government_id``, verification and
-        terms flags, nullable ``language``, ``created_at``, and nullable
-        ``to_be_deleted_at``. The live
-        API may wrap that user beside ``accounts``; this method preserves the
-        returned data shape without discarding either representation.
+        terms flags, nullable ``language``, ``is_password_set``, ``is_mfa_enabled``,
+        ``created_at`` and nullable ``to_be_deleted_at``. The API may wrap that
+        user beside ``accounts``. Both representations pass through unchanged.
 
         Request body: none. OAuth tokens receive ``403``; use
         :meth:`~assinafy.resources.oauth.OAuthResource.userinfo` for OAuth identity.
@@ -41,6 +41,7 @@ class UserResource(BaseResource):
             {"id": "user-id", "name": "Example User", "email": "user@example.com",
              "telephone": null, "government_id": null, "is_email_verified": true,
              "has_accepted_terms": true, "language": "en",
+             "is_password_set": true, "is_mfa_enabled": false,
              "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null}
 
         ``language`` is ``"pt-BR"``, ``"en"`` or null until the user chooses one.

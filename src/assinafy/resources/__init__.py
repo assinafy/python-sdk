@@ -10,6 +10,7 @@ from .scheduled_sends import ScheduledSendResource
 from .signer_documents import SignerDocumentResource
 from .signers import SignerResource
 from .tags import TagResource
+from .teams import TeamResource
 from .templates import TemplateResource
 from .users import UserResource
 from .webhooks import WebhookResource
@@ -27,6 +28,7 @@ __all__ = [
     "SignerDocumentResource",
     "SignerResource",
     "TagResource",
+    "TeamResource",
     "TemplateResource",
     "UserResource",
     "WebhookResource",

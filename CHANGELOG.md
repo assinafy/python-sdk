@@ -2,6 +2,25 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.7.0] - 2026-12-14
+
+### Added
+
+- Create and edit choice fields with `choices` and `display`. Field creation
+  accepts `is_active`, and updates accept `type` and `is_required`.
+- Collect signatures accept checkbox booleans, numeric values and exact choice
+  labels. Optional items can omit `value` or send JSON null.
+- Workspace and document tag calls accept `expand` to return usage counts.
+
+### Fixed
+
+- Document readiness polling respects `Retry-After` within the timeout.
+- Uploads, template creation and individual document and envelope moves
+  accept an empty `team_id` for no team.
+- `assinafy.resources` also exports `TeamResource`.
+- Template tag names use the same 64-character limit as workspace tags.
+- Expiration values outside the supported Unix time range fail before sending.
+
 ## [2.6.0] - 2026-12-11
 
 ### Added

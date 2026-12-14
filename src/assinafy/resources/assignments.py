@@ -44,19 +44,6 @@ _ASSIGNMENT_FIELDS = frozenset(
     }
 )
 _ESTIMATE_FIELDS = frozenset({"method", "signers", "signer_ids", "entries"})
-# ``id``, ``step`` and ``embedded`` are validated, then stripped from the priced descriptors,
-# so one signer list serves both the estimate and the assignment.
-_ESTIMATE_SIGNER_FIELDS = frozenset(
-    {
-        "id",
-        "signer_id",
-        "verification_method",
-        "notification_methods",
-        "sign_as",
-        "step",
-        "embedded",
-    }
-)
 
 
 def build_assignment_payload(
@@ -280,15 +267,6 @@ def _build_estimate_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "At least one signer is required for a cost estimate",
             {"signers": payload.get("signers") or payload.get("signer_ids")},
         )
-    if isinstance(raw_signers, (list, tuple)):
-        for signer in raw_signers:
-            if isinstance(signer, dict):
-                signer_unknown = signer.keys() - _ESTIMATE_SIGNER_FIELDS
-                if signer_unknown:
-                    raise ValidationError(
-                        "Unknown assignment estimate signer fields: "
-                        f"{', '.join(sorted(signer_unknown))}"
-                    )
     body = build_assignment_payload(
         payload,
         allow_signers_without_id=True,
@@ -645,14 +623,12 @@ class AssignmentResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /documents/{document_id}/assignments/{assignment_id}/reset-expiration``.
 
-        ``expires_at`` is an ISO 8601 timestamp (e.g.
-        ``2030-08-03T21:00:00Z``) or date, or ``None`` to clear the expiration.
-        An offset is honored; without one the timestamp is UTC, and a date
-        means 23:59 UTC that day. The API requires at least one hour in the
-        future and rejects changes after the document closes. The key is always
-        sent, ``None`` as JSON ``null``. The published body takes only those two
-        forms; Unix seconds (number or numeric text), zero and empty text are
-        also accepted here and passed through unchanged.
+        ``expires_at`` accepts an ISO 8601 date or timestamp, or Unix seconds
+        as a number or numeric text. An offset is honored. Without one the
+        timestamp is UTC, and a date means 23:59 UTC that day. The API requires
+        at least one hour in the future and at most ``2106-02-07T06:28:15Z``.
+        Send ``None`` (JSON null), zero or empty text to clear expiration.
+        The key is always sent. Closed documents reject changes.
 
         Example request body (JSON)::
 
@@ -814,7 +790,10 @@ class AssignmentResource(BaseResource):
         Submits a signer's completed items. ``entries`` is sent as the raw JSON
         request body. Virtual assignments have no input fields and use ``[]``
         after :meth:`~assinafy.resources.signers.SignerResource.confirm_data`.
-        Collect assignments use ``{itemId, fieldId, pageId, value}`` objects.
+        Collect items require ``itemId``, ``fieldId`` and ``pageId``. For ``value``,
+        send text, an exact choice, a JSON number for a number field or a
+        boolean for a checkbox (true when required). Omit ``value`` or send
+        null to leave an optional item empty.
         Upload both signature and initial images before collect signing, even
         without an initials field. Those items use the stored images, not value;
         signatureDate uses the server's signing time in UTC-3. Omitted read-only
@@ -823,7 +802,9 @@ class AssignmentResource(BaseResource):
         Example request body (JSON array)::
 
             [{"itemId": "615605f8...", "fieldId": "61521202...",
-              "pageId": "615213ed...", "value": "John Doe"}]
+              "pageId": "615213ed...", "value": "Annual"},
+             {"itemId": "item-2", "fieldId": "checkbox-id",
+              "pageId": "615213ed...", "value": true}]
 
         Example response (``data`` envelope unwrapped)::
 
@@ -831,7 +812,8 @@ class AssignmentResource(BaseResource):
              "document_id": "document-id", "method": "collect",
              "signers": [{"id": "signer-id", "full_name": "Example Signer",
                           "email": null, "completed": true}],
-             "items": [{"id": "615605f8...", "completed": true}],
+             "items": [{"id": "615605f8...", "value": "Annual", "completed": true},
+                       {"id": "item-2", "value": true, "completed": true}],
              "summary": {"signer_count": 1, "completed_count": 1}}
 
         ``{}`` is also a valid success payload. A ``400`` carries
@@ -850,11 +832,12 @@ class AssignmentResource(BaseResource):
         if not isinstance(entries, list) or any(
             not isinstance(entry, dict)
             or any(
-                not isinstance(entry.get(field), str) or not entry[field]
+                not isinstance(entry.get(field), str) or not entry[field].strip()
                 for field in ("itemId", "fieldId", "pageId")
             )
-            or entry.keys() != {"itemId", "fieldId", "pageId", "value"}
-            or not isinstance(entry.get("value"), str)
+            or entry.keys() - {"itemId", "fieldId", "pageId", "value"}
+            or not isinstance(entry.get("value"), (str, int, float, type(None)))
+            or (isinstance(entry.get("value"), float) and not math.isfinite(entry["value"]))
             for entry in entries
         ):
             raise ValidationError("Invalid assignment entry list")

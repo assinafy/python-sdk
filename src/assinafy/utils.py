@@ -20,6 +20,7 @@ QUERY_PARAM_ALIASES = {
     "per_page": "per-page",
     "signer_access_code": "signer-access-code",
 }
+_EXPIRATION_LIMIT = 2**32  # First Unix second beyond the API limit of 2106-02-07T06:28:15Z.
 _RFC3339_RE = re.compile(
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
     r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
@@ -116,13 +117,17 @@ def validate_datetime(value: Any, name: str, *, allow_none: bool = False) -> Non
     """Validate an OpenAPI ``date-time`` value without changing it."""
     if value is None and allow_none:
         return
+    _parse_datetime(value, name)
+
+
+def _parse_datetime(value: Any, name: str) -> datetime:
     if not isinstance(value, str) or not _RFC3339_RE.fullmatch(value):
         raise ValidationError(f"{name} must be an RFC 3339 timestamp")
     candidate = value[:-1] + "+00:00" if value[-1] in "Zz" else value
     # Python 3.10 parses only 3- or 6-digit fractions; the API ignores the fraction.
     candidate = re.sub(r"\.([0-9]+)", lambda m: "." + m.group(1).ljust(6, "0")[:6], candidate)
     try:
-        datetime.fromisoformat(candidate)
+        return datetime.fromisoformat(candidate)
     except ValueError as err:
         raise ValidationError(f"{name} must be an RFC 3339 timestamp") from err
 
@@ -133,6 +138,7 @@ def validate_expiration(value: Any, name: str = "expires_at", *, allow_none: boo
     The API interprets date-only expirations as 23:59 UTC and checks that the
     expiration is at least one hour in the future. Numeric text is Unix seconds;
     numeric fractions are dropped by the server. Zero and empty text clear expiration.
+    The latest allowed second is 2106-02-07T06:28:15Z.
     """
     if value is None and allow_none:
         return
@@ -147,8 +153,8 @@ def validate_expiration(value: Any, name: str = "expires_at", *, allow_none: boo
             number = Decimal(str(value) if isinstance(value, float) else value)
         except InvalidOperation:
             raise ValidationError(f"{name} must be a finite Unix timestamp") from None
-        if not number.is_finite():
-            raise ValidationError(f"{name} must be a finite Unix timestamp")
+        if not number.is_finite() or not 0 <= number < _EXPIRATION_LIMIT:
+            raise ValidationError(f"{name} must be a Unix time from 0 through 4294967295")
         return
     candidate = value
     if isinstance(value, str):
@@ -159,7 +165,9 @@ def validate_expiration(value: Any, name: str = "expires_at", *, allow_none: boo
             value,
         ):
             candidate = value + "Z"
-    validate_datetime(candidate, name)
+    parsed = _parse_datetime(candidate, name)
+    if not 0 <= parsed.replace(microsecond=0).timestamp() < _EXPIRATION_LIMIT:
+        raise ValidationError(f"{name} must be between 1970-01-01 and 2106-02-07T06:28:15Z")
 
 
 def load_file_source(source: dict[str, Any]) -> tuple[bytes, str]:
@@ -209,14 +217,18 @@ def validate_email(value: Any, name: str = "Email") -> str:
     return value
 
 
-def build_team_target(team_id: Any) -> dict[str, Any]:
-    """Return the ``{"team_id": ...}`` body that files records under a team or none.
+def validate_tag_name(name: Any) -> None:
+    """Check a tag name using the API's whitespace normalization."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Tag name is required")
+    if len(" ".join(name.split())) > 64:
+        raise ValidationError("Tag name cannot exceed 64 characters")
 
-    ``None`` is sent as JSON ``null`` (no team); an empty string is refused
-    because the API treats ``null``, never ``""``, as "no team".
-    """
-    if team_id is not None and (not isinstance(team_id, str) or not team_id.strip()):
-        raise ValidationError("team_id must be a team ID or None")
+
+def build_team_target(team_id: Any) -> dict[str, Any]:
+    """Keep null and empty team IDs distinct. Bulk moves require null for no team."""
+    if team_id not in (None, "") and (not isinstance(team_id, str) or not team_id.strip()):
+        raise ValidationError("team_id must be a team ID, an empty string or None")
     return {"team_id": team_id}
 
 

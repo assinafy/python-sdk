@@ -252,3 +252,24 @@ def test_a_digit_string_success_status_returns_the_data() -> None:
     with pytest.raises(ApiError) as excinfo:
         handle_assinafy_response({"status": "9" * 5000, "data": None}, http_status=200)
     assert excinfo.value.status_code == 500
+
+
+@pytest.mark.parametrize("value", [4294967295, "4294967295.9", "2106-02-07T07:28:15+01:00"])
+def test_expiration_accepts_last_valid_second(value: object) -> None:
+    validate_expiration(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        -1,
+        4294967296,
+        "4.294967296e9",
+        "2106-02-07",
+        "2106-02-07T03:28:16-03:00",
+        "2106-02-07T06:28:16",
+    ],
+)
+def test_expiration_rejects_out_of_range_dates_and_unix_seconds(value: object) -> None:
+    with pytest.raises(ValidationError, match="expires_at"):
+        validate_expiration(value)

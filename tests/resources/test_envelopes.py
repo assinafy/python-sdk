@@ -462,7 +462,7 @@ def test_envelope_refusals_happen_before_io(
     assert requests == []
 
 
-@pytest.mark.parametrize("team_id", ["team-1", None])
+@pytest.mark.parametrize("team_id", ["team-1", None, ""])
 def test_move_to_team_puts_the_envelope_under_a_team(team_id: str | None) -> None:
     seen: list[httpx.Request] = []
     with recording_client({"id": "env-1", "team_id": team_id}, seen) as client:

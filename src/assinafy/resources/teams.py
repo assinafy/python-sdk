@@ -29,9 +29,9 @@ class TeamResource(BaseResource):
     ``teams:write`` for every change; member credential reach is never
     available to OAuth applications.
 
-    Team-returning methods expose this unwrapped shape::
+    Single teams have this shape. List items omit ``resource``::
 
-        {"id": "team-id", "name": "Legal", "visibility": "team",
+        {"resource": "team", "id": "team-id", "name": "Legal", "visibility": "team",
          "member_ids": ["user-id"], "created_at": "2026-12-10T12:00:00Z",
          "updated_at": "2026-12-10T12:00:00Z"}
     """
@@ -159,6 +159,8 @@ class TeamResource(BaseResource):
 
             {"documents": 12, "envelopes": 2}
         """
+        if target_team_id == "":
+            raise ValidationError("Use None for a bulk move without a team_id")
         body = build_team_target(target_team_id)
         path = f"{self._team_path(team_id, account_id)}/move"
         if target_team_id == team_id:

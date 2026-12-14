@@ -1,17 +1,39 @@
 from __future__ import annotations
 
+import builtins
 import re
 from typing import Any
 
 from ..errors import ValidationError
-from ..utils import QUERY_PARAM_ALIASES, clean_params
+from ..utils import QUERY_PARAM_ALIASES, clean_params, normalize_expand, validate_tag_name
 from .base import BaseResource
 
 _HEX_COLOR_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
 
 
+_TAG_EXPANSIONS = frozenset(
+    {"in_use", "documents_count", "templates_count", "default_for_templates_count"}
+)
+
+
+def tag_query(expand: str | list[str] | None) -> dict[str, Any]:
+    """Build the same expand query for workspace and document tags."""
+    return clean_params({"expand": normalize_expand(expand, _TAG_EXPANSIONS)})
+
+
 class TagResource(BaseResource):
-    """Workspace tag endpoints for organizing documents and templates."""
+    """Workspace tag endpoints for organizing documents and templates.
+
+    Pass ``expand`` as a list or comma-separated names to include usage
+    information on returned tags, including those on document tag routes.
+    Asking for ``in_use`` or ``documents_count`` requires access to every team.
+    Single objects include ``resource``. An expanded tag looks like this::
+
+        {"resource": "tag", "id": "tag-id", "name": "Contracts", "color": null,
+         "created_at": "2026-06-05T16:33:35Z", "updated_at": "2026-06-05T16:33:35Z",
+         "in_use": true, "documents_count": 2, "templates_count": 1,
+         "default_for_templates_count": 0}
+    """
 
     def list(
         self,
@@ -20,7 +42,7 @@ class TagResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /accounts/{account_id}/tags`` — list workspace tags.
 
-        ``params`` accepts the published ``search`` key. Other keys are
+        ``params`` accepts ``search`` and ``expand`` (see :class:`TagResource`). Other keys are
         forwarded for compatibility with deployments that implement the API's
         global list-query options. Returns ``{"data": [...], "meta": {...}}``
         when the API returns pagination headers.
@@ -28,7 +50,7 @@ class TagResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"data": [
-                {"resource": "tag", "id": "1031f654...", "name": "Contracts",
+                {"id": "1031f654...", "name": "Contracts",
                  "color": null, "created_at": "2026-06-05T16:33:35Z",
                  "updated_at": "2026-06-05T16:33:35Z"}
              ],
@@ -37,11 +59,14 @@ class TagResource(BaseResource):
         Request body: none.
         """
         acc_id = self._account_id(account_id)
+        query = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
+        if "expand" in query:
+            query.update(tag_query(query["expand"]))
         return self._call_list(
             "Failed to list tags",
             lambda: self._http.get(
                 f"accounts/{acc_id}/tags",
-                params=clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES),
+                params=query,
             ),
         )
 
@@ -49,6 +74,8 @@ class TagResource(BaseResource):
         self,
         payload: dict[str, Any],
         account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/tags`` — create a workspace tag.
 
@@ -56,6 +83,8 @@ class TagResource(BaseResource):
         ``color`` as a 6-character hex value, with or without a leading ``#``.
         Names are unique per workspace, case-insensitively; a collision answers
         ``409``.
+
+        Optional query: ``expand`` as described on :class:`TagResource`.
 
         Example request body (JSON)::
 
@@ -69,9 +98,10 @@ class TagResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         body = _build_tag_payload(payload, require_name=True)
+        query = tag_query(expand)
         return self._call_dict(
             "Failed to create tag",
-            lambda: self._http.post(f"accounts/{acc_id}/tags", json=body),
+            lambda: self._http.post(f"accounts/{acc_id}/tags", json=body, params=query),
         )
 
     def update(
@@ -79,12 +109,16 @@ class TagResource(BaseResource):
         tag_id: str,
         payload: dict[str, Any],
         account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}/tags/{tag_id}`` — update name/color.
 
         Both keys are optional, but at least one is required. A ``None``
         ``name`` is omitted and leaves the name unchanged; ``{"color": None}``
         is preserved (sent as JSON ``null``) and clears the color.
+
+        Optional query: ``expand`` as described on :class:`TagResource`.
 
         Example request body (JSON)::
 
@@ -99,9 +133,10 @@ class TagResource(BaseResource):
         acc_id = self._account_id(account_id)
         tid = self._path_id(tag_id, "Tag ID")
         body = _build_tag_payload(payload, require_name=False)
+        query = tag_query(expand)
         return self._call_dict(
             "Failed to update tag",
-            lambda: self._http.put(f"accounts/{acc_id}/tags/{tid}", json=body),
+            lambda: self._http.put(f"accounts/{acc_id}/tags/{tid}", json=body, params=query),
         )
 
     def delete(
@@ -148,16 +183,9 @@ def _build_tag_payload(payload: dict[str, Any], require_name: bool) -> dict[str,
         raise ValidationError(f"Unknown tag fields: {', '.join(sorted(unknown))}")
     body: dict[str, Any] = {}
 
-    if payload.get("name") is not None:
-        name = payload["name"]
-        if not isinstance(name, str) or not name.strip():
-            raise ValidationError("Tag name is required")
-        # The API trims and collapses whitespace before applying the limit.
-        if len(" ".join(name.split())) > 64:
-            raise ValidationError("Tag name cannot exceed 64 characters")
-        body["name"] = name
-    elif require_name:
-        raise ValidationError("Tag name is required")
+    if require_name or payload.get("name") is not None:
+        validate_tag_name(payload.get("name"))
+        body["name"] = payload["name"]
 
     if "color" in payload:
         color = payload["color"]

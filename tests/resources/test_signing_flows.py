@@ -376,3 +376,60 @@ def test_signer_document_search_can_filter_envelope(
         ) == {"data": []}
         with pytest.raises(ValidationError):
             client.signer_documents.search("signer", "code", envelope_id="")
+
+
+def test_collect_choice_from_definition_to_signature(client: AssinafyClient) -> None:
+    definition = {"name": "Billing", "type": "choice", "choices": ["Monthly", "Annual"]}
+    placement = {
+        "field_id": "plan",
+        "signer_id": "signer",
+        "display_settings": {"left": 1, "top": 1, "width": 200, "height": 50, "fontSize": 12},
+    }
+    pages = [{"page_id": "page", "fields": [placement]}]
+    item = {"id": "item", "field": {"id": "plan", **definition}, "page": {"id": "page"}}
+    assignment = {"id": "assignment", "items": [item]}
+    calls = [
+        ("POST", "accounts/account-id/fields", definition, {"id": "plan", **definition}),
+        ("POST", "documents/doc/assignments", {"method": "collect", "entries": pages}, assignment),
+        ("PUT", "accounts/account-id/fields/plan", {"choices": ["A", "B"]}, {"id": "plan"}),
+        ("GET", "sign", None, {"id": "doc", "assignment": assignment}),
+        (
+            "POST",
+            "accounts/account-id/fields/plan/validate",
+            {"value": "Annual"},
+            {"type": "choice", "success": True, "error_message": ""},
+        ),
+        (
+            "POST",
+            "documents/doc/assignments/assignment",
+            [{"itemId": "item", "fieldId": "plan", "pageId": "page", "value": "Annual"}],
+            {"id": "assignment", "items": [{**item, "completed": True, "value": "Annual"}]},
+        ),
+    ]
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "data": calls[len(seen) - 1][3]})
+
+    client._http._transport = httpx.MockTransport(handler)
+    field = client.fields.create(definition)
+    assert placement["field_id"] == field["id"]
+    created = client.assignments.create("doc", {"method": "collect", "entries": pages})
+    client.fields.update(field["id"], {"choices": ["A", "B"]})
+    sent = client.assignments.get_for_signer("code")["assignment"]["items"][0]
+    value = sent["field"]["choices"][1]
+    assert client.fields.validate(field["id"], value, "code")["success"]
+    entry = {
+        "itemId": sent["id"],
+        "fieldId": field["id"],
+        "pageId": sent["page"]["id"],
+        "value": value,
+    }
+    signed = client.assignments.sign("doc", created["id"], [entry], "code")
+    assert signed["items"][0]["completed"] and signed["items"][0]["value"] == "Annual"
+    for index, (request, (verb, path, body, _)) in enumerate(zip(seen, calls, strict=True)):
+        assert (request.method, request.url.path) == (verb, "/v1/" + path)
+        assert (json.loads(request.content) if request.content else None) == body
+        assert ("X-Api-Key" in request.headers) == (index < 3)
+        assert request.url.params.get("signer-access-code") == ("code" if index >= 3 else None)

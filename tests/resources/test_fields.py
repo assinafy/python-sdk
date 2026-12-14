@@ -70,11 +70,82 @@ class TestFieldResource:
         with pytest.raises(ValidationError, match="is_required must be boolean"):
             resource.create({"type": "text", "name": "CPF", "is_required": 1})
         with pytest.raises(ValidationError, match="Unknown field attributes"):
-            resource.update("field-1", {"type": "date"})
+            resource.update("field-1", {"is_read_only": True})
         with pytest.raises(ValidationError, match="is_active must be boolean"):
             resource.update("field-1", {"is_active": 1})
         with pytest.raises(ValidationError, match="regex"):
             resource.update("field-1", {"regex": 1})
+
+    def test_choice_create_and_partial_updates(self) -> None:
+        http = MockHttp()
+        resource = FieldResource(http, "acc")
+        payload = {
+            "type": "choice",
+            "name": "Billing",
+            "choices": ["Mês", "Ano"],
+            "display": "radio",
+            "is_active": False,
+            "is_required": False,
+        }
+        resource.create(payload)
+        assert http.last_kwargs["json"] == payload
+        for changes in (
+            {"display": None},
+            {"type": "choice", "display": "menu"},
+            {"choices": ["A", "B"]},
+            {"type": "checkbox", "is_required": True},
+        ):
+            resource.update("field-1", changes)
+            assert http.last_kwargs["json"] == changes
+
+    @pytest.mark.parametrize(
+        "choices",
+        [
+            "AB",
+            [],
+            ["A"],
+            ["A", "A"],
+            ["A", []],
+            ["A", "&#65;"],
+            ["A", ""],
+            ["A", "B "],
+            ["A", "B\nC"],
+            ["A", "B\x7fC"],
+            ["A", "B<C"],
+            ["A", "B>C"],
+            ["A", "&amp;"],
+            ["A", "&#x41;"],
+            ["A", "東京"],
+            ["A", "B" * 101],
+            [str(i) for i in range(21)],
+        ],
+    )
+    def test_invalid_choices_fail_before_io(self, choices: object) -> None:
+        http = MockHttp()
+        resource = FieldResource(http, "acc")
+        with pytest.raises(ValidationError, match="choices"):
+            resource.create({"name": "Plan", "type": "choice", "choices": choices})
+        with pytest.raises(ValidationError, match="choices"):
+            resource.update("field-1", {"choices": choices})
+        assert http.last_url == ""
+
+    def test_choice_limits_and_defaults(self) -> None:
+        http = MockHttp()
+        resource = FieldResource(http, "acc")
+        choices = ["€" * 100, "A & B", "R&copycat", "&unknown;", *(str(i) for i in range(16))]
+        resource.create({"name": "Plan", "type": "choice", "choices": choices})
+        assert http.last_kwargs["json"] == {"name": "Plan", "type": "choice", "choices": choices}
+        with pytest.raises(ValidationError, match="choices"):
+            resource.create({"name": "Plan", "type": "choice"})
+        with pytest.raises(ValidationError, match="display"):
+            resource.update("field-1", {"display": "buttons"})
+        with pytest.raises(ValidationError, match="is_active"):
+            resource.create({"name": "Plan", "type": "text", "is_active": 1})
+
+    @pytest.mark.parametrize("changes", [{"display": "list"}, {"type": " "}, {"is_required": 0}])
+    def test_invalid_field_edits(self, changes: dict[str, object]) -> None:
+        with pytest.raises(ValidationError):
+            FieldResource(MockHttp(), "acc").update("f", changes)
 
     def test_update_preserves_explicit_none_to_clear_regex(self) -> None:
         http = MockHttp()

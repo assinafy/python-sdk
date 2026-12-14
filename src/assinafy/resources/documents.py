@@ -21,9 +21,11 @@ from ..utils import (
     validate_email,
     validate_expiration,
     validate_signer_methods,
+    validate_tag_name,
     validate_wait_options,
 )
 from .base import BaseResource
+from .tags import tag_query
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 # The API converts Word and OpenDocument text files to PDF on upload.
@@ -104,7 +106,7 @@ class DocumentResource(BaseResource):
         ``account_id`` overrides the client's default account for this call.
         ``team_id`` adds a ``team_id`` form field that files the document under
         a team the caller belongs to (an owner: any team of the workspace);
-        omitted, it belongs to no team and the whole workspace sees it. Teams
+        omitted or empty, it belongs to no team and the whole workspace sees it. Teams
         need the Teams plan feature (403 ``PlanRestricted`` otherwise).
 
         Example response (``data`` envelope unwrapped)::
@@ -121,7 +123,7 @@ class DocumentResource(BaseResource):
         """
         buffer, file_name = load_file_source(source)
         media_type = _validate_upload(buffer, file_name)
-        form = None if team_id is None else build_team_target(team_id)
+        form = None if team_id in (None, "") else build_team_target(team_id)
 
         acc_id = self._account_id(account_id)
         self._logger.info("Uploading document", {"file_name": file_name, "size": len(buffer)})
@@ -373,8 +375,9 @@ class DocumentResource(BaseResource):
         :class:`~assinafy.errors.AssinafyError` if the status reaches a
         terminal failure (``failed``, ``rejected_by_signer``,
         ``rejected_by_user``, ``expired``) or if the timeout elapses.
-        Re-raises immediately (no retry) if the document can't be found at all
-        (``404``), since that will never resolve by waiting.
+        Polls again after a network error, HTTP 408, 429 or 5xx. Retry-After
+        seconds extend the next interval up to the remaining timeout. Other
+        HTTP errors, including 404, propagate immediately.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -399,11 +402,13 @@ class DocumentResource(BaseResource):
 
         while time.monotonic() < deadline:
             attempts += 1
+            delay = poll_interval
             try:
                 document = self.get(doc_id)
             except ApiError as err:
                 if err.status_code not in {408, 429} and err.status_code < 500:
                     raise
+                delay = max(delay, err.retry_after or 0)
                 self._logger.warning(
                     "Error checking document status", {"status_code": err.status_code}
                 )
@@ -425,7 +430,7 @@ class DocumentResource(BaseResource):
                     )
             remaining = deadline - time.monotonic()
             if remaining > 0:
-                time.sleep(min(poll_interval, remaining))
+                time.sleep(min(delay, remaining))
 
         raise AssinafyError(
             "Timeout waiting for document to be ready",
@@ -732,8 +737,10 @@ class DocumentResource(BaseResource):
         ``team_id`` to file the document under a team the caller belongs to
         (403 ``PlanRestricted`` without the Teams plan feature).
         Every placed Editor field needs a non-empty string value.
-        Missing tag names are auto-created and merged with the template's
-        default document tags. ``max_total_credits`` caps spending at a finite,
+        An empty ``team_id`` means no team. Tag names allow up to 64 characters
+        after trimming and collapsing whitespace. Missing tags are created
+        and merged with the template's defaults.
+        ``max_total_credits`` caps spending at a finite,
         nonnegative number (numeric text accepted). A higher estimate returns
         HTTP 409 ``CreditCeilingExceeded`` without charges; if costs rise during
         background processing the document fails without charges instead.
@@ -952,12 +959,16 @@ class DocumentResource(BaseResource):
         self,
         document_id: str,
         account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> builtins.list[dict[str, Any]]:
         """``GET /accounts/{account_id}/documents/{document_id}/tags`` — list document tags.
 
+        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+
         Example response (``data`` envelope unwrapped)::
 
-            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+            [{"id": "1031ff86...", "name": "Contracts",
               "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
 
@@ -965,9 +976,10 @@ class DocumentResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
+        query = tag_query(expand)
         return self._call_plain_list(
             "Failed to list document tags",
-            lambda: self._http.get(f"accounts/{acc_id}/documents/{doc_id}/tags"),
+            lambda: self._http.get(f"accounts/{acc_id}/documents/{doc_id}/tags", params=query),
         )
 
     def replace_tags(
@@ -975,6 +987,8 @@ class DocumentResource(BaseResource):
         document_id: str,
         tags: builtins.list[str],
         account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> builtins.list[dict[str, Any]]:
         """``PUT /accounts/{account_id}/documents/{document_id}/tags`` — replace all tags.
 
@@ -987,20 +1001,24 @@ class DocumentResource(BaseResource):
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
+        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+
         Example response (``data`` envelope unwrapped)::
 
-            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+            [{"id": "1031ff86...", "name": "Contracts",
               "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
         body = {"tags": _validate_tag_ids(tags)}
+        query = tag_query(expand)
         return self._call_plain_list(
             "Failed to replace document tags",
             lambda: self._http.put(
                 f"accounts/{acc_id}/documents/{doc_id}/tags",
                 json=body,
+                params=query,
             ),
         )
 
@@ -1009,6 +1027,8 @@ class DocumentResource(BaseResource):
         document_id: str,
         tags: builtins.list[str],
         account_id: str | None = None,
+        *,
+        expand: str | builtins.list[str] | None = None,
     ) -> builtins.list[dict[str, Any]]:
         """``POST /accounts/{account_id}/documents/{document_id}/tags`` — add tags.
 
@@ -1022,20 +1042,24 @@ class DocumentResource(BaseResource):
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
+        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+
         Example response (``data`` envelope unwrapped)::
 
-            [{"resource": "tag", "id": "1031ff86...", "name": "Contracts",
+            [{"id": "1031ff86...", "name": "Contracts",
               "color": null, "created_at": "2026-06-05T20:50:43Z",
               "updated_at": "2026-06-05T20:50:43Z"}]
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
         body = {"tags": _validate_tag_ids(tags)}
+        query = tag_query(expand)
         return self._call_plain_list(
             "Failed to append document tags",
             lambda: self._http.post(
                 f"accounts/{acc_id}/documents/{doc_id}/tags",
                 json=body,
+                params=query,
             ),
         )
 
@@ -1066,8 +1090,8 @@ class DocumentResource(BaseResource):
     def move_to_team(self, document_id: str, team_id: str | None) -> dict[str, Any]:
         """``PUT /documents/{document_id}/team`` — file a document under a team.
 
-        ``team_id`` names the team, or ``None`` (sent as JSON ``null``) files it
-        under no team, which only owners may do. An owner moves any document;
+        ``team_id`` names the team. Only owners may move a document out of a
+        team with ``None`` (JSON null) or ``""``. An owner moves any document;
         its sender moves it into a team they belong to. A document of an
         envelope moves with its envelope. Filing under a team needs the Teams
         plan feature (403 ``PlanRestricted`` otherwise); a caller who is not
@@ -1170,14 +1194,14 @@ def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
     if expires_at is not None:
         validate_expiration(expires_at, "expires_at")
     validate_credit_ceiling(options.get("max_total_credits"))
-    if options.get("team_id") is not None:
+    if "team_id" in options:
         build_team_target(options["team_id"])
     tags = options.get("tags")
-    if tags is not None and (
-        not isinstance(tags, list)
-        or any(not isinstance(tag, str) or not tag.strip() for tag in tags)
-    ):
-        raise ValidationError("Template tags must be a list of non-empty names")
+    if tags is not None:
+        if not isinstance(tags, list):
+            raise ValidationError("Template tags must be a list of names")
+        for tag in tags:
+            validate_tag_name(tag)
     editor_fields = options.get("editor_fields")
     if editor_fields is not None and (
         not isinstance(editor_fields, list)

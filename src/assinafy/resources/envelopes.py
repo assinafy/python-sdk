@@ -59,12 +59,6 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
     if not isinstance(payload.get("id"), str) or not payload["id"].strip():
         raise ValidationError("Envelope document id is required")
     ids = _ids(payload.get("signer_ids"), "signer_ids")
-    receivers = payload.get("copy_receiver_ids")
-    if receivers is not None and (
-        not isinstance(receivers, list)
-        or any(not isinstance(item, str) or not item.strip() for item in receivers)
-    ):
-        raise ValidationError("copy_receiver_ids must be a list of signer IDs")
     if signers is not None and any(signer_id not in signers for signer_id in ids):
         raise ValidationError("Every document signer must belong to the envelope")
     # Each document follows the assignment rules for its signers and fields.
@@ -496,7 +490,7 @@ class EnvelopeResource(BaseResource):
         """``PUT /accounts/{accountId}/envelopes/{envelopeId}/team`` — file under a team.
 
         Files the envelope and its documents under ``team_id``, or under no team
-        when it is ``None`` (sent as JSON ``null``; owners only). An owner moves
+        when it is ``None`` (JSON null) or ``""`` (owners only). An owner moves
         any envelope; its sender moves it into a team they belong to when every
         document it has held, taken-out ones included, is theirs (403
         otherwise). Filing under a team needs the Teams plan feature (``403``

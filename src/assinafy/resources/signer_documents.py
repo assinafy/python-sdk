@@ -472,8 +472,8 @@ class SignerDocumentResource(BaseResource):
 
         ``token`` comes from the link delivered to the signer; never log it.
         No request body, query, workspace credentials or signer code. With
-        ``pades=True``, append the documented ``/pades`` suffix to download the
-        ICP-Brasil signatures instead (404 if absent). Returns PDF bytes.
+        ``pades=True``, ``GET /signers/downloads/{token}/pades`` returns the
+        PDF with ICP-Brasil signatures (404 if absent). Both return PDF bytes.
         Completion links last seven days; re-sent links last thirty minutes.
         An unknown/expired link returns 302 to an expired-link page, surfaced
         as :class:`~assinafy.errors.ApiError` without following the redirect.

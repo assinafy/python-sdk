@@ -49,11 +49,12 @@ class MockHttp:
 
 
 class TestDocumentResource:
-    def test_upload_posts_only_multipart_file_to_documented_endpoint(self) -> None:
+    @pytest.mark.parametrize("team_id", [None, ""])
+    def test_upload_without_a_team(self, team_id: str | None) -> None:
         http = MockHttp()
         resource = DocumentResource(http, "acc")
 
-        resource.upload({"buffer": b"%PDF-1.4", "file_name": "contract.pdf"})
+        resource.upload({"buffer": b"%PDF-1.4", "file_name": "contract.pdf"}, team_id=team_id)
 
         assert http.last_url == "accounts/acc/documents"
         assert "files" in http.last_kwargs
@@ -66,7 +67,7 @@ class TestDocumentResource:
         )
         assert http.last_kwargs["data"] == {"team_id": "team-1"}
 
-    @pytest.mark.parametrize("team_id", ["", " ", 1])
+    @pytest.mark.parametrize("team_id", [" ", 1])
     def test_upload_rejects_invalid_team_id(self, team_id: object) -> None:
         with pytest.raises(ValidationError, match="team_id"):
             DocumentResource(MockHttp(), "acc").upload(
@@ -406,6 +407,26 @@ class TestWaitUntilReady:
         assert result["status"] == "metadata_ready"
         assert http.calls >= 2
 
+    @pytest.mark.parametrize(("retry", "delay"), [(7, 7), (1, 2), (60, 10)])
+    def test_polling_honors_retry_after_within_timeout(self, retry: int, delay: int) -> None:
+        from unittest.mock import Mock, patch
+
+        resource = DocumentResource(MockHttp(), "acc")
+        error = ApiError("Busy", 429, headers={"Retry-After": str(retry)})
+        clock = Mock()
+        clock.monotonic.side_effect = [0, 0, 0, delay]
+        with (
+            patch("assinafy.resources.documents.time", clock),
+            patch.object(resource, "get", side_effect=[error, {"status": "metadata_ready"}]) as get,
+        ):
+            if delay == 10:
+                with pytest.raises(AssinafyError, match="Timeout"):
+                    resource.wait_until_ready("doc", timeout=10)
+                assert get.call_count == 1
+            else:
+                assert resource.wait_until_ready("doc", timeout=10)["status"] == "metadata_ready"
+        clock.sleep.assert_called_once_with(delay)
+
     def test_rejects_invalid_wait_timing(self) -> None:
         resource = DocumentResource(MockHttp(), "acc")
         with pytest.raises(ValidationError, match="timeout"):
@@ -604,7 +625,7 @@ def test_template_signer_step_error_names_the_step() -> None:
         _validate_template_signers([{"role_id": " ", "id": "s"}])
 
 
-@pytest.mark.parametrize(("team_id", "body"), [("team-1", "team-1"), (None, None)])
+@pytest.mark.parametrize(("team_id", "body"), [("team-1", "team-1"), (None, None), ("", "")])
 def test_move_to_team_sends_team_id_or_null(team_id: str | None, body: str | None) -> None:
     seen: list[httpx.Request] = []
     with recording_client({"id": "doc-1", "team_id": team_id}, seen) as client:
@@ -632,7 +653,21 @@ def test_create_from_template_files_the_document_under_a_team() -> None:
     signers = [{"role_id": "role-1", "id": "signer-1"}]
     with recording_client({"id": "doc-1"}, seen) as client:
         client.documents.create_from_template("tpl-1", signers, {"team_id": "team-1"})
+        client.documents.create_from_template("tpl-1", signers, {"team_id": ""})
         with pytest.raises(ValidationError, match="team_id"):
-            client.documents.create_from_template("tpl-1", signers, {"team_id": ""})
+            client.documents.create_from_template("tpl-1", signers, {"team_id": " "})
     assert json.loads(seen[0].content)["team_id"] == "team-1"
+    assert json.loads(seen[1].content)["team_id"] == ""
+    assert len(seen) == 2
+
+
+def test_template_tags_use_the_same_length_limit_as_tag_creation() -> None:
+    seen: list[httpx.Request] = []
+    signers = [{"role_id": "r", "id": "s"}]
+    tag = "A" * 62 + "   B"
+    with recording_client({"id": "doc"}, seen) as client:
+        client.documents.create_from_template("tpl", signers, {"tags": [tag]})
+        with pytest.raises(ValidationError, match="64"):
+            client.documents.create_from_template("tpl", signers, {"tags": [tag + "C"]})
     assert len(seen) == 1
+    assert json.loads(seen[0].content)["tags"] == [tag]

@@ -62,10 +62,6 @@ if not estimate["has_sufficient_resources"]:
     raise RuntimeError("Saldo insuficiente para solicitar assinaturas")
 request["max_total_credits"] = estimate["total_credits"]
 assignment = client.assignments.create(document["id"], request)
-
-status = client.documents.get(document["id"])
-if status["status"] == "certificated":
-    pdf = client.documents.download(document["id"], "certificated")
 ```
 
 O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
@@ -83,20 +79,42 @@ Sem métodos informados, a API usa e-mail. Certificado digital aceita A1/A3 ICP-
 
 No fluxo biométrico, consulte `signers.identity_verification(code)` e inicie `signers.start_identity_verification(code, consent=True)` somente após obter consentimento. O workspace consulta a evidência com `assignments.identity_verification()` e conclui a análise com `assignments.review_identity_verification()`.
 
-As ações de e-mail/WhatsApp/biometria usam apenas o código de acesso; `signers.set_language(code, "en")` muda o idioma das mensagens seguintes. A1/A3 conclui a assinatura no fluxo hospedado da Assinafy:
+O signatário recebe o convite e informa o código de verificação. Use o código de acesso da sessão apenas no fluxo do signatário. Ele é diferente do código de verificação. O link de convite não fornece acesso direto ao documento. Para A1/A3, use a página da Assinafy. Para o fluxo virtual por e-mail do exemplo, após o consentimento do signatário, use o código abaixo.
 
 ```python
-public_client = AssinafyClient()
-public_client.signers.verify_code(signer_access_code, verification_code)
-public_client.signers.confirm_data(document["id"], signer_access_code, {
-    "email": "signer@example.com", "has_accepted_terms": True,
-})
-# Opcional: public_client.signers.stop_reminders(signer_access_code)
-view = public_client.assignments.get_for_signer(signer_access_code)
-signed = public_client.assignments.sign(
-    document["id"], assignment["id"], [], signer_access_code
-)
+with AssinafyClient() as public_client:
+    public_client.signers.verify_code(signer_access_code, verification_code)
+    public_client.signers.confirm_data(document["id"], signer_access_code, {
+        "email": "signer@example.com", "has_accepted_terms": True,
+    })
+    view = public_client.assignments.get_for_signer(signer_access_code)
+    signed = public_client.assignments.sign(
+        view["id"], view["assignment"]["id"], [], signer_access_code
+    )
 ```
+
+O signatário pode alterar o idioma com `signers.set_language(code, "en")` ou interromper lembretes com `signers.stop_reminders(code)`. A certificação é assíncrona. Quando o servidor receber o evento `document_ready` e validar o webhook, consulte o documento pelo ID salvo no envio.
+
+```python
+status = client.documents.get(document["id"])
+if status["status"] == "certificated":
+    pdf = client.documents.download(document["id"], "certificated")
+```
+
+### Campos de preenchimento
+
+Para `method="collect"`, crie as definições antes do envio e posicione os campos nas páginas em `entries`. Veja o [exemplo de posicionamento](README.en.md#4-request-the-signatures).
+
+```python
+plan = client.fields.create({
+    "name": "Plano", "type": "choice", "choices": ["Mensal", "Anual"],
+    "display": "radio", "is_required": True, "is_active": True,
+})
+check = client.fields.create({"name": "Confirmo", "type": "checkbox"})
+client.fields.update(plan["id"], {"display": None})  # menu
+```
+
+Em `assignments.sign()`, cada item inclui `itemId`, `fieldId` e `pageId`. Envie em `value` a opção exata oferecida no item, um booleano para `checkbox` ou um número para `number`. Um item opcional aceita `None` ou a omissão de `value`. O signatário precisa das imagens `signature` e `initial` antes de assinar, mesmo sem campo de rubrica.
 
 ## Templates e contratos
 
@@ -133,7 +151,18 @@ Para incorporar e-mail/WhatsApp, configure `accounts.add_embed_origin("https://a
 
 ## Agendamentos e acompanhamento
 
-`scheduled_sends.create_assignment(document_id, {**request, "send_at": "2026-12-01T12:00:00Z"})` agenda o envio; `create_envelope()` recebe o corpo do envelope mais `send_at`. Use uma data de uma hora a 90 dias no futuro. `list()`, `cancel()` e `send()` acompanham, cancelam ou enviam agora. Nenhum crédito é reservado ao agendar.
+Para agendar em outro documento ainda sem assignment, use uma data futura.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+send_at = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+scheduled = client.scheduled_sends.create_assignment(
+    unassigned_document_id, {**request, "send_at": send_at}
+)
+```
+
+`create_envelope()` recebe o corpo do envelope mais `send_at`. Use uma data de uma hora a 90 dias no futuro. `list()`, `cancel()` e `send()` acompanham, cancelam ou enviam agora. Nenhum crédito é reservado ao agendar.
 
 `sign_as="Witness"` na entrada do signatário define a capacidade impressa no certificado; leia-a com `documents.signer_capacities()`. `documents.notification_history()` informa entrega/abertura. `documents.set_watchers(id, [signer_id])` define contatos que recebem aviso ao concluir, recusar ou expirar, sem acesso ao documento. Veja [o fluxo detalhado](README.en.md#scheduled-sends-and-document-follow-up). Com o recurso Teams do plano, `client.teams` cria equipes e membros; `documents.upload(..., team_id=...)`, `documents.move_to_team()` e `envelopes.move_to_team()` definem quem vê cada arquivo.
 
@@ -181,7 +210,9 @@ event = client.webhook_verifier.extract_event(raw_body)
 
 ## Respostas, erros e referência
 
-Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Listas paginadas têm `{"data": [...], "meta": {...}}`; downloads retornam `bytes`. O SDK nunca repete uma requisição automaticamente.
+Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Listas paginadas têm `{"data": [...], "meta": {...}}`; downloads retornam `bytes`. O transporte envia cada requisição uma vez. Durante o processamento, `wait_until_ready()` consulta o documento novamente após erros transitórios e respeita `Retry-After` até o limite de tempo.
+
+Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. O upload e a criação por template aceitam `team_id=""` para deixar o documento visível a todo o workspace.
 
 Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 

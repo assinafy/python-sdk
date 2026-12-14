@@ -118,3 +118,25 @@ def test_update_omits_a_none_name() -> None:
     http = MockHttp()
     TagResource(http, "acc").update("tag-1", {"name": None, "color": "ff0000"})  # type: ignore[arg-type]
     assert http.json == {"color": "ff0000"}
+
+
+def test_workspace_and_document_tags_expand_usage_without_changing_bodies() -> None:
+    from tests.conftest import recording_client
+
+    seen = []
+    counts = ["in_use", "documents_count", "templates_count", "default_for_templates_count"]
+    query = ",".join(counts)
+    tag = {"id": "t", "in_use": True, "documents_count": 1}
+    with recording_client(tag, seen) as client:
+        assert client.tags.create({"name": "A"}, expand=counts) == tag
+        assert client.tags.update("t", {"color": None}, expand=query) == tag
+    with recording_client([tag], seen) as client:
+        assert client.tags.list({"expand": counts})["data"] == [tag]
+        assert client.documents.list_tags("d", expand=query) == [tag]
+        assert client.documents.append_tags("d", ["t"], expand=counts) == [tag]
+        assert client.documents.replace_tags("d", ["t"], expand=query) == [tag]
+        with pytest.raises(ValidationError, match="expand"):
+            client.documents.replace_tags("d", [], expand="unknown")
+    assert len(seen) == 6
+    assert all(request.url.params["expand"] == query for request in seen)
+    assert all(b"expand" not in request.content for request in seen)

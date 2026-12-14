@@ -364,7 +364,9 @@ document = client.documents.wait_until_ready(document["id"])
 
 `wait_until_ready` polls `documents.get` until the status reaches
 `metadata_ready`, `pending_signature`, `pending_identity_review`, or `certificated`;
-identity review can still hold certification. It raises on a
+identity review can still hold certification. After a network error, HTTP 408,
+429 or 5xx, the next poll waits at least the requested interval and any longer
+`Retry-After` delay, bounded by the remaining timeout. It raises on a
 terminal failure status and does not retry a `404`, which waiting can never
 resolve. Rename the document here if you need to — the API locks the name once
 an assignment exists:
@@ -390,6 +392,10 @@ estimate = client.assignments.estimate_cost(document["id"], {
 if not estimate["has_sufficient_resources"]:
     raise SystemExit(estimate["blocking_reason"])
 ```
+
+An expiration must be at least one hour ahead and no later than
+`2106-02-07T06:28:15Z`. The API reads dates alone as 23:59 UTC and timestamps
+without an offset as UTC. Unix seconds are also accepted.
 
 To enforce the price at send time, pass `max_total_credits=estimate["total_credits"]`
 as a payload field to assignment creation or template options. The API rejects a
@@ -418,8 +424,8 @@ assignment = client.assignments.create(document["id"], {
 })
 ```
 
-A `collect` assignment additionally places reusable fields on specific pages,
-using `entries`:
+For a `collect` assignment, start with a processed, unassigned document.
+Place reusable fields on specific pages using `entries`.
 
 ```python
 page = document["pages"][0]
@@ -515,8 +521,11 @@ client.signers.upload_signature(signer_access_code, initials_png, "initial")
 
 A collect assignment submits one entry per required field. Signature/initial
 items use the stored images; signatureDate uses server time in UTC-3. Omitted
-read-only and optional items are filled automatically. Uploading an image replaces
-it for all of that signer's documents, including ones still awaiting certification:
+read-only and optional items are filled automatically. A completed signature keeps
+its images even if the signer uploads new ones before certification.
+
+Use the empty list for virtual signing. For collect, send the item, field and page
+IDs from `view["assignment"]["items"]`. The two examples below are alternatives.
 
 ```python
 client.assignments.sign(document["id"], assignment["id"], [], signer_access_code)
@@ -524,7 +533,11 @@ client.assignments.sign(document["id"], assignment["id"], [], signer_access_code
 client.assignments.sign(
     document["id"],
     assignment["id"],
-    [{"itemId": "item-1", "fieldId": "field-1", "pageId": "page-1", "value": "John Doe"}],
+    [
+        {"itemId": "item-1", "fieldId": "plan", "pageId": "page-1", "value": "Annual"},
+        {"itemId": "item-2", "fieldId": "confirmed", "pageId": "page-1", "value": True},
+        {"itemId": "item-3", "fieldId": "quantity", "pageId": "page-1", "value": 2},
+    ],
     signer_access_code,
 )
 ```
@@ -1384,8 +1397,15 @@ single-template route and may return 404.
 
 ### Tags
 
+Use `expand` to request `in_use`, `documents_count`, `templates_count` or
+`default_for_templates_count`. The first two require access to every team.
+Pass a list or comma-separated names in the list query or as `expand=` on
+`tags.create`, `tags.update`, `documents.list_tags`, `documents.replace_tags`
+and `documents.append_tags`. Template tag names use the same 64-character
+limit after trimming and collapsing whitespace.
+
 ```python
-tags = client.tags.list({"search": "contract"})
+tags = client.tags.list({"search": "contract", "expand": ["in_use", "documents_count"]})
 tag = client.tags.create({"name": "Contracts", "color": "ff8800"})
 client.tags.update(tag["id"], {"name": "Sales Contracts"})
 client.tags.update(tag["id"], {"color": None})  # clears color
@@ -1395,6 +1415,10 @@ client.tags.delete(tag["id"])
 ```
 
 ### Teams
+
+On upload or template creation an empty `team_id` means no team, visible
+throughout the workspace. Owners can move individual documents and envelopes
+out of a team with `None` or `""`. For `teams.move_contents`, use `None` only.
 
 Team writes are owner-only; OAuth applications need `teams:read` /
 `teams:write`. Creating teams and moving files into one need the Teams plan
@@ -1585,8 +1609,27 @@ client.fields.delete(field["id"])
 validation does; inspect `success` to learn whether the field accepts the value.
 
 `create()` takes `type` (one of the values from `list_types()`) and `name`,
-optionally `regex` and `is_required`. `is_read_only` / `is_visible` are
-server-controlled response fields, not create input.
+plus optional `regex`, `is_required` and `is_active`. Both flags default to true.
+Only the server sets `is_read_only` and `is_visible`.
+
+```python
+plan = client.fields.create({
+    "name": "Plan", "type": "choice", "choices": ["Monthly", "Annual"],
+    "display": "radio", "is_required": True,
+})
+confirmed = client.fields.create({"name": "Confirmed", "type": "checkbox"})
+client.fields.update(plan["id"], {"display": None})  # reset to menu
+```
+
+A choice needs 2–20 distinct options of 1–100 Windows-1252 characters without
+surrounding whitespace, control characters, angle brackets or HTML entities.
+Use `menu` (default) or `radio`. Updating options affects future assignments.
+The signer picks an exact label from the options saved on the item. A checkbox
+takes a boolean and must be true when required. Number items can take JSON
+numbers. Omit `value` or pass `None` to leave an optional item empty.
+Updates can change `type` and `is_required`. A placed field cannot switch into
+or out of choice or checkbox. Only `is_active` can change on a nonstandard
+predefined field. Standard fields cannot be edited.
 
 ### Webhooks
 
@@ -1793,7 +1836,7 @@ resource docstrings include their request fields, expansions and response varian
     "has_sufficient_resources": true, "blocking_reason": null, "message": null
   },
   "Field": {
-    "resource": "field", "id": "field-id", "name": "CPF", "type": "text",
+    "resource": "field_definition", "id": "field-id", "name": "CPF", "type": "text",
     "regex": null, "is_pre_defined": false, "is_active": true,
     "is_required": true, "is_standard": false, "is_read_only": false,
     "is_visible": true
@@ -1820,8 +1863,7 @@ resource docstrings include their request fields, expansions and response varian
 `has_contract` is optional on workspace document reads; absence means unknown.
 Account `limits` is returned by the single-account read.
 
-Field resource values are returned verbatim. The documented value is `"field"`;
-`"field_definition"` is also supported.
+Single field responses include `"resource": "field_definition"`. List items omit it.
 
 Template, notification-preference, KPI, verification, webhook-dispatch, and
 operation-specific contracts are documented beside their public methods;

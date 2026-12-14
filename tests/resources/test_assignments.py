@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -7,7 +8,7 @@ import pytest
 
 from assinafy.errors import ValidationError
 from assinafy.resources.assignments import AssignmentResource, build_assignment_payload
-from tests.conftest import make_envelope, make_response
+from tests.conftest import make_envelope, make_response, recording_client
 
 COLLECT_ENTRIES: list[dict[str, Any]] = [
     {
@@ -461,17 +462,35 @@ class TestAssignmentResource:
             {"decline_reason": "No"},
         )
 
-    def test_sign_allows_documented_empty_string_value(self) -> None:
-        captured_body: list[object] = []
+    def test_collect_preserves_json_types_and_omitted_values(self) -> None:
+        seen: list[httpx.Request] = []
+        values = ["", "Annual", False, True, 0, 1.25, None]
+        entries = [
+            {"itemId": str(i), "fieldId": f"field-{i}", "pageId": "page", "value": value}
+            for i, value in enumerate(values)
+        ]
+        entries.append({"itemId": "optional", "fieldId": "optional", "pageId": "page"})
+        with recording_client({"id": "assignment"}, seen) as client:
+            client.assignments.sign("doc", "assignment", entries, "code")
+        assert json.dumps(json.loads(seen[0].content)) == json.dumps(entries)
+        assert "X-Api-Key" not in seen[0].headers
+        assert seen[0].url.params["signer-access-code"] == "code"
 
-        class MockHttp:
-            def post(self, url: str, **kwargs: object) -> object:
-                captured_body.append(kwargs.get("json"))
-                return make_response(make_envelope({}))
-
-        entry = {"itemId": "item", "fieldId": "field", "pageId": "page", "value": ""}
-        AssignmentResource(MockHttp(), "acc").sign("doc", "assignment", [entry], "code")
-        assert captured_body == [[entry]]
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"value": []},
+            {"value": {}},
+            {"value": float("inf")},
+            {"value": float("nan")},
+            {"other": True},
+            {"itemId": " "},
+        ],
+    )
+    def test_sign_rejects_invalid_item(self, bad: dict[str, Any]) -> None:
+        entry = {"itemId": "item", "fieldId": "field", "pageId": "page", **bad}
+        with recording_client({}, []) as client, pytest.raises(ValidationError, match="entry"):
+            client.assignments.sign("doc", "assignment", [entry], "code")
 
     def test_sign_sends_empty_array_for_virtual_assignment(self) -> None:
         captured_body: list[object] = []

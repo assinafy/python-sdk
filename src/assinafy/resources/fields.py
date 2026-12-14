@@ -1,24 +1,76 @@
 from __future__ import annotations
 
 import builtins
+import re
+from html.entities import html5
 from typing import Any
 
 from ..errors import ValidationError
 from ..utils import QUERY_PARAM_ALIASES, clean_params
 from .base import BaseResource
 
-_CREATE_FIELDS = frozenset({"name", "type", "regex", "is_required"})
-_UPDATE_FIELDS = frozenset({"name", "regex", "is_active"})
+_ENTITY = re.compile(r"&([a-zA-Z][a-zA-Z0-9]*;|#[0-9]+;|#[xX][0-9a-fA-F]+;)")
+_FIELD_KEYS = {"name", "type", "choices", "display", "regex", "is_required", "is_active"}
 # Built into every account and absent from GET /field-types: the API refuses to create them.
 _BUILT_IN_TYPES = frozenset({"signature", "initial", "signatureDate"})
+
+
+def _validate_choices(choices: Any) -> None:
+    if not isinstance(choices, list) or not 2 <= len(choices) <= 20:
+        raise ValidationError("choices must contain 2–20 options")
+    for option in choices:
+        if (
+            not isinstance(option, str)
+            or not 1 <= len(option) <= 100
+            or option.strip() != option
+            or any(ord(char) < 32 or char in "<>\x7f" for char in option)
+            or any(entity.startswith("#") or entity in html5 for entity in _ENTITY.findall(option))
+        ):
+            raise ValidationError("choices must be plain text of 1–100 characters without padding")
+        try:
+            option.encode("cp1252")
+        except UnicodeEncodeError:
+            raise ValidationError("choices must use Windows-1252 characters") from None
+    if len(set(choices)) != len(choices):
+        raise ValidationError("choices must be distinct")
 
 
 class FieldResource(BaseResource):
     """Field-definition endpoints (custom and standard fields).
 
-    The documented ``resource`` value is ``"field"``; ``"field_definition"``
-    is also preserved when returned by the API.
+    Single fields have ``resource="field_definition"``. Lists omit that key.
+    A choice item keeps the options available when the assignment was sent.
+    Its display style follows the current field definition.
     """
+
+    def _field_payload(self, payload: dict[str, Any], *, create: bool) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValidationError("Field payload must be a mapping")
+        unknown = payload.keys() - _FIELD_KEYS
+        if unknown:
+            raise ValidationError(f"Unknown field attributes: {', '.join(sorted(unknown))}")
+        body = {
+            k: v
+            for k, v in payload.items()
+            if v is not None or (not create and k in {"regex", "display"})
+        }
+        for key in ("type", "name"):
+            if create or key in body:
+                self._require_id(body.get(key), key)
+        if body.get("type") in _BUILT_IN_TYPES:
+            raise ValidationError("signature, initial and signatureDate fields cannot be created")
+        if "choices" in body or (create and body["type"] == "choice"):
+            _validate_choices(body.get("choices"))
+        if body.get("display") not in (None, "menu", "radio"):
+            raise ValidationError("display must be menu, radio or None")
+        if body.get("regex") is not None and not isinstance(body["regex"], str):
+            raise ValidationError("regex must be a string or None")
+        for key in ("is_required", "is_active"):
+            if key in body and not isinstance(body[key], bool):
+                raise ValidationError(f"{key} must be boolean")
+        if not body:
+            raise ValidationError("At least one field attribute is required")
+        return body
 
     def create(
         self,
@@ -28,7 +80,11 @@ class FieldResource(BaseResource):
         """``POST /accounts/{account_id}/fields`` — create a custom field.
 
         ``payload`` requires ``type`` (one of the values returned by
-        :meth:`list_types`) and ``name``. Optional: ``regex``, ``is_required``.
+        :meth:`list_types`) and ``name``. Both ``is_required`` and ``is_active``
+        default to true. A required ``checkbox`` must be ticked. A ``choice`` needs
+        2–20 distinct ``choices`` of 1–100 Windows-1252 characters each, without
+        surrounding whitespace, control characters, angle brackets or HTML entities.
+        Set ``display`` to ``radio`` for buttons or ``menu`` (the default) for a dropdown.
         The built-in ``signature``, ``initial`` and ``signatureDate`` types
         cannot be created and raise :class:`~assinafy.errors.ValidationError`
         before any request (the API answers ``400``): every workspace already
@@ -41,29 +97,18 @@ class FieldResource(BaseResource):
 
         Example request body (JSON)::
 
-            {"type": "text", "name": "CPF"}
+            {"type": "choice", "name": "Billing", "choices": ["Monthly", "Annual"],
+             "display": "radio", "is_required": true, "is_active": true}
 
         Example response (``data`` envelope unwrapped)::
 
-            {"resource": "field", "id": "1031ff86...", "name": "CPF",
-             "type": "text", "regex": null, "is_pre_defined": false,
+            {"resource": "field_definition", "id": "field-id", "name": "Billing",
+             "type": "choice", "choices": ["Monthly", "Annual"], "display": "radio",
+             "regex": null, "is_pre_defined": false,
              "is_active": true, "is_required": true, "is_standard": false,
              "is_read_only": false, "is_visible": true}
         """
-        if not isinstance(payload, dict):
-            raise ValidationError("Field payload must be a mapping")
-        unknown = payload.keys() - _CREATE_FIELDS
-        if unknown:
-            raise ValidationError(f"Unknown field attributes: {', '.join(sorted(unknown))}")
-        payload = clean_params(payload)
-        self._require_id(payload.get("type"), "type")
-        if payload["type"] in _BUILT_IN_TYPES:
-            raise ValidationError("signature, initial and signatureDate fields cannot be created")
-        self._require_id(payload.get("name"), "name")
-        if payload.get("regex") is not None and not isinstance(payload["regex"], str):
-            raise ValidationError("regex must be a string or None")
-        if "is_required" in payload and not isinstance(payload["is_required"], bool):
-            raise ValidationError("is_required must be boolean")
+        payload = self._field_payload(payload, create=True)
         acc_id = self._account_id(account_id)
         return self._call_dict(
             "Failed to create field definition",
@@ -91,7 +136,7 @@ class FieldResource(BaseResource):
         ``x-pagination-*`` headers)::
 
             {"data": [
-                {"resource": "field", "id": "field-id", "name": "Nome",
+                {"id": "field-id", "name": "Nome",
                  "type": "personName", "regex": null, "is_pre_defined": true,
                  "is_active": true, "is_required": false, "is_standard": false,
                  "is_read_only": false, "is_visible": true}
@@ -112,7 +157,7 @@ class FieldResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            {"resource": "field", "id": "1031ff86...", "name": "CPF",
+            {"resource": "field_definition", "id": "1031ff86...", "name": "CPF",
              "type": "text", "regex": null, "is_pre_defined": false,
              "is_active": true, "is_required": true, "is_standard": false,
              "is_read_only": false, "is_visible": true}
@@ -134,43 +179,30 @@ class FieldResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}/fields/{field_id}`` — update a field.
 
-        Accepts ``name``, ``regex`` and ``is_active`` (whether the field is
-        offered for new placements; documents and templates already using an
-        inactive field keep working). ``regex`` is a delimited pattern such as
-        ``"/^[0-9]+$/"``. Passing ``{"regex": None}`` is preserved and clears
-        the field's regex, matching
-        :meth:`~assinafy.resources.tags.TagResource.update`'s handling of
-        ``color: None``; other ``None`` values are omitted.
+        Send only the attributes to change. The keys follow :meth:`create`.
+        ``display=None`` resets a choice to the menu and ``regex=None`` clears
+        the pattern. Other null values are omitted. Changing choices affects
+        future assignments. The API prevents transitions into or out of
+        checkbox and choice types once placed. Standard definitions cannot be
+        edited and other predefined fields allow only ``is_active``. Inactive
+        fields still work on existing documents and templates.
 
         Example request body (JSON)::
 
-            {"name": "CPF updated", "is_active": false}    # or {"regex": null}
+            {"name": "CPF updated", "is_active": false, "regex": null}
 
         Returns the updated field-definition object (``data`` envelope unwrapped).
 
         Example response (``data`` envelope unwrapped)::
 
-            {"resource": "field", "id": "1031ff86...", "name": "CPF updated",
+            {"resource": "field_definition", "id": "1031ff86...", "name": "CPF updated",
              "type": "text", "regex": null, "is_pre_defined": false,
              "is_active": false, "is_required": true, "is_standard": false,
              "is_read_only": false, "is_visible": true}
         """
         acc_id = self._account_id(account_id)
         fid = self._path_id(field_id, "Field ID")
-        if not isinstance(payload, dict):
-            raise ValidationError("Field payload must be a mapping")
-        unknown = payload.keys() - _UPDATE_FIELDS
-        if unknown:
-            raise ValidationError(f"Unknown field attributes: {', '.join(sorted(unknown))}")
-        payload = {k: v for k, v in payload.items() if k == "regex" or v is not None}
-        if "name" in payload:
-            self._require_id(payload["name"], "name")
-        if payload.get("regex") is not None and not isinstance(payload["regex"], str):
-            raise ValidationError("regex must be a string or None")
-        if "is_active" in payload and not isinstance(payload["is_active"], bool):
-            raise ValidationError("is_active must be boolean")
-        if not payload:
-            raise ValidationError("At least one field attribute is required")
+        payload = self._field_payload(payload, create=False)
         return self._call_dict(
             "Failed to update field definition",
             lambda: self._http.put(f"accounts/{acc_id}/fields/{fid}", json=payload),
@@ -208,7 +240,9 @@ class FieldResource(BaseResource):
         workspace credentials. ``value`` is always sent and may be of any JSON
         type, including ``None`` (sent as JSON null). Zero, as a number or as
         text, counts as a value; null, ``false``, empty text and an empty list
-        count as no value. The field definition decides whether it is valid.
+        count as no value. A checkbox takes a boolean or null. A choice takes
+        an exact option, null or empty text. Signer validation checks the options
+        on any of their items for that field. Signing checks each item separately.
         The API answers ``400`` while the signer's step has not started
         (sequential signing), ``404`` for a field outside the workspace and
         ``410`` once the access code is closed.
@@ -351,7 +385,9 @@ class FieldResource(BaseResource):
             [{"type": "personName", "name": "Nome"},
              {"type": "cpf", "name": "CPF"},
              {"type": "text", "name": "Texto"},
-             {"type": "date", "name": "Data"}]
+             {"type": "date", "name": "Data"},
+             {"type": "checkbox", "name": "Checkbox"},
+             {"type": "choice", "name": "Choice"}]
 
         Request body: none.
         """
