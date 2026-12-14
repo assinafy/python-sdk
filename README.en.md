@@ -1347,8 +1347,8 @@ client.documents.public_info(doc["id"])
 # Sends a real token by email; "email" is the only supported channel.
 client.documents.send_token(doc["id"], "signer@example.com")
 client.documents.list_tags(doc["id"])
-client.documents.replace_tags(doc["id"], [tag_id_a, tag_id_b])
-client.documents.append_tags(doc["id"], [tag_id_c])
+client.documents.replace_tags(doc["id"], ["Contracts", "Annual"])
+client.documents.append_tags(doc["id"], ["Renewals"])
 client.documents.detach_tag(doc["id"], tag_id)
 client.documents.cancel(doc["id"])  # stop signing, keep the document and history
 client.documents.move_to_team(doc["id"], team_id)  # None files it under no team
@@ -1396,6 +1396,12 @@ client.documents.estimate_cost_from_template(
 single-template route and may return 404.
 
 ### Tags
+
+On production, `documents.append_tags()` and `documents.replace_tags()` resolve
+strings by name and can create missing tags. The SDK forwards the strings
+unchanged. Sending an ID here can create a tag named after that ID. Use
+`documents.list_tags()` to read the attached tags and pass the returned ID
+to `documents.detach_tag()`. Replacing with an empty list clears all tags.
 
 Use `expand` to request `in_use`, `documents_count`, `templates_count` or
 `default_for_templates_count`. The first two require access to every team.
@@ -1772,8 +1778,9 @@ resource docstrings include their request fields, expansions and response varian
   "User": {
     "id": "user-id", "name": "Example User", "email": "user@example.com",
     "telephone": null, "government_id": null, "is_email_verified": true,
-    "has_accepted_terms": true, "created_at": "2026-06-03T03:54:16Z",
-    "to_be_deleted_at": null
+    "has_accepted_terms": true, "language": "en",
+    "is_password_set": true, "is_mfa_enabled": false,
+    "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null
   },
   "Signer": {
     "resource": "signer", "id": "signer-id", "full_name": "Example Signer",

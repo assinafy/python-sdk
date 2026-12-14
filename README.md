@@ -212,7 +212,9 @@ event = client.webhook_verifier.extract_event(raw_body)
 
 Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Listas paginadas têm `{"data": [...], "meta": {...}}`; downloads retornam `bytes`. O transporte envia cada requisição uma vez. Durante o processamento, `wait_until_ready()` consulta o documento novamente após erros transitórios e respeita `Retry-After` até o limite de tempo.
 
-Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. O upload e a criação por template aceitam `team_id=""` para deixar o documento visível a todo o workspace.
+Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. Em produção, envie nomes em `documents.append_tags()` e `documents.replace_tags()`. Enviar um ID pode criar uma etiqueta com esse texto. Para remover uma etiqueta com `documents.detach_tag()`, use o ID retornado por `documents.list_tags()`.
+
+O upload e a criação por template aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
 
 Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 

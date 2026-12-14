@@ -992,12 +992,14 @@ class DocumentResource(BaseResource):
     ) -> builtins.list[dict[str, Any]]:
         """``PUT /accounts/{account_id}/documents/{document_id}/tags`` — replace all tags.
 
-        Replaces all document tags with ``tags`` (a list of tag IDs). Passing
-        an empty list is documented and detaches all tags from the document.
+        Replaces all document tags. An empty list detaches every tag.
+        The schema calls the strings IDs. Production resolves names and creates
+        missing tags, so an ID can become a new tag name. Strings are sent
+        unchanged to support both behaviors.
 
         Example request body (JSON)::
 
-            {"tags": ["tag-id-1", "tag-id-2"]}
+            {"tags": ["Contracts"]}
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
@@ -1032,13 +1034,13 @@ class DocumentResource(BaseResource):
     ) -> builtins.list[dict[str, Any]]:
         """``POST /accounts/{account_id}/documents/{document_id}/tags`` — add tags.
 
-        Adds ``tags`` (a list of tag IDs) to the document without
-        removing existing ones. The published schema allows an empty list,
-        which leaves the document unchanged.
+        Adds tags without removing existing ones. As on :meth:`replace_tags`,
+        use names in production. The API can create a tag from each string.
+        An empty list leaves the document unchanged.
 
         Example request body (JSON)::
 
-            {"tags": ["tag-id"]}
+            {"tags": ["Contracts"]}
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
