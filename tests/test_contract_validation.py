@@ -45,7 +45,7 @@ def test_invalid_notification_pairings_fail_before_http(
                 )
 
 
-def test_multiple_certificate_pricing_descriptors_do_not_require_signing_steps() -> None:
+def test_certificate_pricing_requires_separate_steps() -> None:
     seen = []
     with AssinafyClient() as client:
 
@@ -54,13 +54,14 @@ def test_multiple_certificate_pricing_descriptors_do_not_require_signing_steps()
             return httpx.Response(200, json={"status": 200, "data": {"total_credits": 4}})
 
         client._http._transport = httpx.MockTransport(handler)
-        assert (
-            client.assignments.estimate_cost(
-                "document-id", {"signers": [{"verification_method": "DigitalCertificate"}] * 2}
-            )["total_credits"]
-            == 4
-        )
-        assert len(seen) == 1
+        certificate = {"verification_method": "DigitalCertificate"}
+        with pytest.raises(ValidationError, match="alone"):
+            client.assignments.estimate_cost("doc", {"signers": [certificate, certificate]})
+        assert seen == []
+        signers = [{**certificate, "step": step} for step in (1, 2)]
+        estimate = client.assignments.estimate_cost("doc", {"signers": signers})
+        assert estimate["total_credits"] == 4
+        assert json.loads(seen[0].content)["signers"] == signers
 
 
 def test_large_signing_step_is_rejected_without_allocating_to_the_step_number() -> None:

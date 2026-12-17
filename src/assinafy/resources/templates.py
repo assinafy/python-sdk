@@ -2,19 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..utils import QUERY_PARAM_ALIASES, clean_params
+from ..utils import QUERY_PARAM_ALIASES, build_team_target, clean_params
 from .base import BaseResource
 
 
 class TemplateResource(BaseResource):
-    """Template endpoints — discovery (list + get).
+    """Template discovery and team placement.
 
     Document creation from a template lives on
     :meth:`assinafy.resources.documents.DocumentResource.create_from_template`.
 
     ``get`` is retained for compatibility with deployments that still serve
     the legacy single-template route; current deployments may return 404.
-    Template mutation and page downloads are not available through this SDK.
+    Team members see all team templates, including in sender-only teams.
     """
 
     def list(
@@ -26,17 +26,17 @@ class TemplateResource(BaseResource):
 
         ``params`` accepts the published ``page``, ``per_page`` (sent as
         ``per-page``; 20 by default, at most 50, and a larger value answers 50)
-        and ``search`` keys. Other keys are forwarded for compatibility with
-        deployments that implement the API's global list-query options.
-        ``status`` is one of ``uploading``, ``uploaded``, ``processing``,
-        ``ready`` or ``failed``.
+        and ``search``. Filter by comma-separated ``tags`` (all IDs must match)
+        or ``status`` (New, Uploading, Uploaded, Processing, Ready, Failed).
+        Set ``sort`` to ``name`` or ``updated_at``. Prefix with - for descending
+        order (default ``-updated_at``).
 
         Example response (``data`` envelope unwrapped, ``meta`` from
         ``x-pagination-*`` headers)::
 
             {"data": [
                 {"resource": "template", "id": "fa7f3e52...", "name": "nda.pdf",
-                 "document_name": "nda.pdf", "message": null, "status": "ready",
+                 "document_name": "nda.pdf", "message": null, "status": "Ready", "team_id": null,
                  "pages": [{"id": "fa7f3e52...", "number": 1, "height": 2100,
                             "width": 1275, "download_url": "https://api.example/page",
                             "fields": [{"id": "placement-id", "field_id": "field-id",
@@ -64,6 +64,25 @@ class TemplateResource(BaseResource):
             lambda: self._http.get(f"accounts/{acc_id}/templates", params=cleaned),
         )
 
+    def move_to_team(
+        self, template_id: str, team_id: str | None, account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``PUT /accounts/{account_id}/templates/{template_id}/team``.
+
+        Send ``{"team_id": "team-id"}`` to move the template. The creator may
+        select a team they belong to. Owners may select any team or use null
+        or an empty string for workspace visibility. Requires ``templates:write``
+        with OAuth. Only future documents inherit the new team.
+
+        Returns the template object shown in :meth:`get`, with the new
+        ``team_id`` (null outside a team) and without ``default_document_tags``.
+        """
+        acc_id = self._account_id(account_id)
+        tmpl_id = self._path_id(template_id, "Template ID")
+        body = build_team_target(team_id)
+        path = f"accounts/{acc_id}/templates/{tmpl_id}/team"
+        return self._call_dict("Failed to move template", lambda: self._http.put(path, json=body))
+
     def get(self, template_id: str, account_id: str | None = None) -> dict[str, Any]:
         """``GET /accounts/{account_id}/templates/{template_id}`` — fetch one template.
 
@@ -74,7 +93,7 @@ class TemplateResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"resource": "template", "id": "fa7f3e52...", "name": "nda.pdf",
-             "document_name": "nda.pdf", "message": null, "status": "ready",
+             "document_name": "nda.pdf", "message": null, "status": "Ready", "team_id": null,
              "pages": [{"id": "page-id", "number": 1, "height": 2100,
                         "width": 1275, "download_url": "https://api.example/page",
                         "fields": [{"id": "placement-id", "field_id": "field-id",

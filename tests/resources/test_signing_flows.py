@@ -433,3 +433,45 @@ def test_collect_choice_from_definition_to_signature(client: AssinafyClient) -> 
         assert (json.loads(request.content) if request.content else None) == body
         assert ("X-Api-Key" in request.headers) == (index < 3)
         assert request.url.params.get("signer-access-code") == ("code" if index >= 3 else None)
+
+
+def test_scroll_declaration_flow(client: AssinafyClient) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/v1/sign":
+            data = {"require_scroll_to_end": True, "assignment": {"id": "a"}}
+        elif request.method == "PUT":
+            data = []
+        else:
+            data = {"id": "a"}
+        return httpx.Response(200, json={"status": 200, "data": data})
+
+    client._http._transport = httpx.MockTransport(handler)
+    payload = {"signers": ["s"], "require_scroll_to_end": True}
+    client.assignments.create("doc", payload)
+    client.scheduled_sends.create_assignment(
+        "another", {**payload, "send_at": "2030-01-01T10:00:00Z"}
+    )
+    view = client.assignments.get_for_signer("code", expand=["envelope", "require_scroll_to_end"])
+    assert view["require_scroll_to_end"] is True
+    client.assignments.sign("doc", view["assignment"]["id"], [], "code", scrolled_to_end=True)
+    client.signer_documents.sign_multiple(["doc", "other"], "code", scrolled_to_end=True)
+    assert all(json.loads(r.content)["require_scroll_to_end"] is True for r in seen[:2])
+    assert seen[2].url.params["expand"] == "envelope,require_scroll_to_end"
+    for r in seen[3:]:
+        assert dict(r.url.params) == {"scrolled_to_end": "true", "signer-access-code": "code"}
+        assert "X-Api-Key" not in r.headers and "Authorization" not in r.headers
+    assert json.loads(seen[3].content) == []
+    assert json.loads(seen[4].content) == {"document_ids": ["doc", "other"]}
+
+
+@pytest.mark.parametrize("value", ["false", 1, [], {}])
+def test_scroll_flags_require_booleans(client: AssinafyClient, value: Any) -> None:
+    with pytest.raises(ValidationError, match="require_scroll_to_end"):
+        client.assignments.create("doc", {"signers": ["s"], "require_scroll_to_end": value})
+    with pytest.raises(ValidationError, match="scrolled_to_end"):
+        client.assignments.sign("doc", "a", [], "code", scrolled_to_end=value)
+    with pytest.raises(ValidationError, match="scrolled_to_end"):
+        client.signer_documents.sign_multiple(["doc"], "code", scrolled_to_end=value)

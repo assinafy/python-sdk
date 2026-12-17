@@ -438,7 +438,7 @@ def test_add_document_sends_entry_unchanged() -> None:
     [
         (
             "create",
-            ({**payload(), "signers": [{"id": "signer", "sign_as": "Witness"}]},),
+            ({**payload(), "signers": [{"id": "signer", "sign_as": "witness"}]},),
             "sign_as",
         ),
         ("update", ("env", {"max_total_credits": 1}), "max_total_credits"),
@@ -490,3 +490,14 @@ def test_create_and_estimate_forward_the_reminder() -> None:
 def test_create_rejects_an_unknown_reminder(reminder: object) -> None:
     with recording_client({}, []) as client, pytest.raises(ValidationError, match="reminder"):
         client.envelopes.create({**payload(), "reminder": reminder})
+
+
+def test_envelope_capacity_survives_pricing_creation_and_scheduling() -> None:
+    body = payload()
+    body["signers"][0]["sign_as"] = "Witness"
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        client.envelopes.estimate_cost(body)
+        client.envelopes.create(body)
+        client.scheduled_sends.create_envelope({**body, "send_at": "2030-01-01T10:00:00Z"})
+    assert [json.loads(r.content)["signers"] for r in seen] == [body["signers"]] * 3

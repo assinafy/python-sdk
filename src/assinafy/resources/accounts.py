@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import builtins
 import mimetypes
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
+
+import httpx
 
 from ..errors import ValidationError
 from ..types import NOTIFICATION_POLICY_CODES
@@ -43,7 +46,7 @@ class AccountResource(BaseResource):
 
         {"resource": "account", "id": "account-id", "name": "Acme Inc.",
          "primary_color": "aabbcc", "secondary_color": "112233",
-         "notification_sender_type": "User", "roles": ["owner"],
+         "notification_sender_type": "User", "require_mfa": false, "roles": ["owner"],
          "is_delete_allowed": true, "created_at": "2026-06-03T03:54:16Z"}
     """
 
@@ -54,7 +57,7 @@ class AccountResource(BaseResource):
 
             [{"resource": "account", "id": "account-id", "name": "Acme Inc.",
               "primary_color": "aabbcc", "secondary_color": "112233",
-              "notification_sender_type": "User", "roles": ["owner"],
+              "notification_sender_type": "User", "require_mfa": false, "roles": ["owner"],
               "is_delete_allowed": true,
               "created_at": "2026-06-03T03:54:16Z"}]
 
@@ -80,7 +83,7 @@ class AccountResource(BaseResource):
 
             {"resource": "account", "id": "account-id", "name": "Acme Inc.",
              "primary_color": "aabbcc", "secondary_color": "112233",
-             "notification_sender_type": "User", "roles": ["owner"],
+             "notification_sender_type": "User", "require_mfa": false, "roles": ["owner"],
              "is_delete_allowed": true, "created_at": "2026-06-03T03:54:16Z"}
         """
         body: dict[str, Any] = {"name": self._require_id(name, "Account name")}
@@ -102,8 +105,8 @@ class AccountResource(BaseResource):
         This field is absent from account lists. OAuth requires ``account:read``.
         ``expand="signing_features"`` adds ``signing_features``, with the
         boolean keys ``DigitalCertificate``,
-        ``VerificationIdDocumentFaceMatchBasic``, ``WhatsappNotification`` and
-        ``Embed``; other keys may appear and should be ignored. ``false`` means
+        ``VerificationIdDocumentFaceMatchBasic``, ``WhatsappNotification``,
+        ``Embed`` and ``Teams``; other keys may appear and should be ignored. ``false`` means
         the matching verification or notification method (or embedded signing)
         answers ``403``; ``true`` indicates plan eligibility only: credits and
         assignment rules still apply.
@@ -114,11 +117,11 @@ class AccountResource(BaseResource):
 
             {"resource": "account", "id": "account-id", "name": "Acme Inc.",
              "primary_color": "aabbcc", "secondary_color": "112233",
-             "notification_sender_type": "User", "roles": ["owner"],
+             "notification_sender_type": "User", "require_mfa": false, "roles": ["owner"],
              "is_delete_allowed": true, "limits": {"webhook_endpoints": 1},
              "signing_features": {"DigitalCertificate": true,
                                   "VerificationIdDocumentFaceMatchBasic": false,
-                                  "WhatsappNotification": true, "Embed": false},
+                                  "WhatsappNotification": true, "Embed": false, "Teams": true},
              "created_at": "2026-06-03T03:54:16Z"}
 
         ``signing_features`` is present only when expanded.
@@ -295,9 +298,13 @@ class AccountResource(BaseResource):
         body: dict[str, Any],
         account_id: str | None = None,
     ) -> dict[str, Any]:
-        """``PUT /accounts/{account_id}`` — update ``name`` and/or sender type.
+        """``PUT /accounts/{account_id}`` — update workspace settings.
 
-        Example JSON: ``{"name": "Acme 2", "notification_sender_type": "User"}``.
+        Send any subset of ``{"name": "Acme Inc.", "notification_sender_type": "User",
+        "require_mfa": false}``. Only an owner who has enabled two-factor authentication
+        can require it for members (409 OwnerMfaRequired otherwise). This policy applies
+        to dashboard and first-party app logins. API keys and third-party OAuth tokens
+        are unaffected.
         Returns the complete account payload documented on
         :class:`AccountResource`.
 
@@ -305,17 +312,19 @@ class AccountResource(BaseResource):
 
             {"resource": "account", "id": "account-id", "name": "Acme Inc.",
              "primary_color": "aabbcc", "secondary_color": "112233",
-             "notification_sender_type": "User", "roles": ["owner"],
+             "notification_sender_type": "User", "require_mfa": false, "roles": ["owner"],
              "is_delete_allowed": true, "created_at": "2026-06-03T03:54:16Z"}
         """
         if not isinstance(body, dict):
             raise ValidationError("Account update must be a mapping")
-        unknown = body.keys() - {"name", "notification_sender_type"}
+        unknown = body.keys() - {"name", "notification_sender_type", "require_mfa"}
         if unknown:
             raise ValidationError(f"Unknown account fields: {', '.join(sorted(unknown))}")
         body = clean_params(body)
         if not body:
             raise ValidationError("At least one account field is required")
+        if "require_mfa" in body and not isinstance(body["require_mfa"], bool):
+            raise ValidationError("require_mfa must be boolean")
         if "name" in body:
             self._require_id(body["name"], "Account name")
         if "notification_sender_type" in body:
@@ -430,27 +439,44 @@ class AccountResource(BaseResource):
 
         ``source`` is ``{"file_path": "logo.png"}`` or
         ``{"buffer": image_bytes, "file_name": "logo.png"}``. The multipart
-        part is named ``file``. Success is ``None``; the API envelope contains
-        only ``status`` and ``message``.
+        part is named ``file``. Returns ``None`` for compatibility, including
+        on servers with an empty response. Use :meth:`upload_logo_details`
+        instead to receive the new logo's metadata.
         """
+        self._call_void("Failed to upload account logo", self._logo_request(source, account_id))
+
+    def upload_logo_details(
+        self, source: dict[str, Any], account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``POST /accounts/{account_id}/logo`` — replace the logo and return metadata.
+
+        Send a multipart ``file`` using the same source as :meth:`upload_logo`.
+        The stored version is an integer. MIME type and timestamp can be null.
+        Example unwrapped response::
+
+            {"mime_type": "image/png", "version": 1797361154,
+             "updated_at": "2026-12-15T18:59:14Z"}
+        """
+        return self._call_dict(
+            "Failed to upload account logo", self._logo_request(source, account_id)
+        )
+
+    def _logo_request(
+        self, source: dict[str, Any], account_id: str | None
+    ) -> Callable[[], httpx.Response]:
         buffer, file_name = load_file_source(source)
         if not buffer:
             raise ValidationError("Logo buffer is empty")
         content_type = mimetypes.guess_type(file_name)[0] or "application/octet-stream"
         acc_id = self._account_id(account_id)
-        self._call_void(
-            "Failed to upload account logo",
-            lambda: self._http.post(
-                f"accounts/{acc_id}/logo",
-                files={"file": (file_name, buffer, content_type)},
-            ),
+        return lambda: self._http.post(
+            f"accounts/{acc_id}/logo", files={"file": (file_name, buffer, content_type)}
         )
 
     def delete_logo(self, account_id: str | None = None) -> None:
         """``DELETE /accounts/{account_id}/logo`` — remove the logo.
 
-        Request body: none. Success is ``None``; the API envelope contains only
-        ``status`` and ``message``.
+        Request body: none. The API returns ``data: []``, mapped to ``None``.
         """
         acc_id = self._account_id(account_id)
         self._call_void(

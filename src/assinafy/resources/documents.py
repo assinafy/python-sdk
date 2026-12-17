@@ -20,6 +20,7 @@ from ..utils import (
     validate_credit_ceiling,
     validate_email,
     validate_expiration,
+    validate_signer_capacity,
     validate_signer_methods,
     validate_tag_name,
     validate_wait_options,
@@ -54,10 +55,11 @@ _TEMPLATE_SIGNER_FIELDS = frozenset(
         "notification_methods",
         "embedded",
         "step",
+        "sign_as",
     }
 )
 _TEMPLATE_ESTIMATE_SIGNER_FIELDS = frozenset(
-    {"role_id", "verification_method", "notification_methods"}
+    {"role_id", "verification_method", "notification_methods", "sign_as"}
 )
 
 
@@ -572,6 +574,8 @@ class DocumentResource(BaseResource):
 
         Returns [{"signer_id": "signer-id", "sign_as": "Witness"}] in assignment
         signer order, or [] before assignment. Omitted capacities read as Sign.
+        A contact signing twice appears in consecutive rows, ordered by signer
+        entries for virtual signing or first field per capacity for collect.
         Only this endpoint returns capacities; they are absent from webhooks.
         OAuth requires documents:read.
         """
@@ -721,7 +725,8 @@ class DocumentResource(BaseResource):
         ``name`` and optional ``whatsapp_phone_number``. When both are sent,
         ``id`` takes precedence. Every Signer role needs an entry; CopyReceiver
         entries are optional, and Editor roles are filled through
-        ``editor_fields`` only. The API requires
+        ``editor_fields`` only. Optional ``sign_as`` sets a signing role's
+        certificate capacity (default Sign). Copy receivers ignore it. The API requires
         contiguous signing ``step`` values and a DigitalCertificate signer to
         be alone in its step; copy-receiver roles ignore ``step``. At most one
         notification method is allowed per template signer. ``embedded=True``
@@ -737,7 +742,9 @@ class DocumentResource(BaseResource):
         ``team_id`` to file the document under a team the caller belongs to
         (403 ``PlanRestricted`` without the Teams plan feature).
         Every placed Editor field needs a non-empty string value.
-        An empty ``team_id`` means no team. Tag names allow up to 64 characters
+        A team template always assigns its team to the new document. Omit
+        ``team_id`` or match that team. For a workspace template an empty
+        ``team_id`` means no team. Tag names allow up to 64 characters
         after trimming and collapsing whitespace. Missing tags are created
         and merged with the template's defaults.
         ``max_total_credits`` caps spending at a finite,
@@ -820,7 +827,8 @@ class DocumentResource(BaseResource):
 
         Unlike :meth:`create_from_template`, contact information is not required
         here — only ``role_id`` and optionally ``verification_method`` /
-        ``notification_methods`` per signer. Do not select
+        ``notification_methods`` and ``sign_as`` per signer. Capacity adds no charge.
+        Do not select
         ``DigitalCertificate`` for a role with placed fields: that template
         produces a collect assignment, while certificate signing requires a
         virtual assignment.
@@ -964,7 +972,8 @@ class DocumentResource(BaseResource):
     ) -> builtins.list[dict[str, Any]]:
         """``GET /accounts/{account_id}/documents/{document_id}/tags`` — list document tags.
 
-        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+        Optional query: ``expand`` requests ``in_use``, ``documents_count``,
+        ``templates_count`` and ``default_for_templates_count`` as in :class:`TagResource`.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -1003,7 +1012,8 @@ class DocumentResource(BaseResource):
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
-        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+        Optional query: ``expand`` requests ``in_use``, ``documents_count``,
+        ``templates_count`` and ``default_for_templates_count`` as in :class:`TagResource`.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -1044,7 +1054,8 @@ class DocumentResource(BaseResource):
 
         Returns the resulting tag list (``data`` envelope unwrapped).
 
-        Optional query: ``expand`` requests usage counts as in :class:`TagResource`.
+        Optional query: ``expand`` requests ``in_use``, ``documents_count``,
+        ``templates_count`` and ``default_for_templates_count`` as in :class:`TagResource`.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -1177,6 +1188,7 @@ def _validate_template_signers(signers: list[dict[str, Any]], *, estimate: bool 
         verification = signer.get("verification_method")
         notifications = signer.get("notification_methods")
         validate_signer_methods(verification, notifications, signer.get("embedded"))
+        validate_signer_capacity(signer.get("sign_as"))
         step = signer.get("step")
         if step is not None and (not isinstance(step, int) or isinstance(step, bool) or step < 1):
             raise ValidationError("Template signer step must be a positive integer")

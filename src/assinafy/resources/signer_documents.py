@@ -37,6 +37,8 @@ class SignerDocumentResource(BaseResource):
         ``expand="envelope"`` adds the code's envelope ``{id, name}`` or null,
         even if its own document was removed from the envelope. This endpoint
         works before certificate/biometric signers confirm their data.
+        Read ``require_scroll_to_end`` via ``assignments.get_for_signer()``
+        with that expansion. Signer reads omit workspace-only ``has_contract``.
         After the signer finishes all their documents for more than 30 minutes
         (or the workspace is deleted), the code is closed. The response then
         contains only ``id``, ``name``, ``status``, ``current_signer`` (id,
@@ -274,8 +276,14 @@ class SignerDocumentResource(BaseResource):
         self,
         document_ids: builtins.list[str],
         signer_access_code: str,
+        *,
+        scrolled_to_end: bool | None = None,
     ) -> None:
         """``PUT /signers/documents/sign-multiple?signer-access-code=...``.
+
+        Set the query flag ``scrolled_to_end=True`` only after the signer has
+        scrolled to the end of every listed document. A required declaration
+        missing from the request returns 400 ScrollToEndRequired.
 
         Signs several virtual documents in one call. Each must be pending
         signature and ready for this signer at the current signing step; an
@@ -296,7 +304,7 @@ class SignerDocumentResource(BaseResource):
         OpenAPI returns ``data: []`` on success; the SDK maps that empty result
         to ``None``.
         """
-        query = self._signer_query(signer_access_code)
+        query = self._signer_query(signer_access_code, scrolled_to_end=scrolled_to_end)
         _assert_document_ids(document_ids)
         self._call_void(
             "Failed to sign multiple documents",

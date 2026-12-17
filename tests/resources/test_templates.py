@@ -114,3 +114,17 @@ class TestCreateFromTemplate:
             resource.estimate_cost_from_template(
                 "tpl-1", [{"role_id": "role-1", "verification_method": "SMS"}]
             )
+
+
+@pytest.mark.parametrize("estimate", [False, True])
+def test_role_capacity_is_validated_and_sent(estimate: bool) -> None:
+    http = MockHttp()
+    resource = DocumentResource(http, "acc")
+    send = resource.estimate_cost_from_template if estimate else resource.create_from_template
+    role = {"role_id": "role", "sign_as": "Witness"}
+    if not estimate:
+        role["id"] = "signer"
+    send("tpl", [role])
+    assert http.last_kwargs["json"] == {"signers": [role]}
+    with pytest.raises(ValidationError, match="sign_as"):
+        send("tpl", [{**role, "sign_as": "witness"}])

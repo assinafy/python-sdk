@@ -175,3 +175,19 @@ def test_item_operations_need_a_team_id_and_another_destination(call: Any) -> No
     with recording_client({}, seen) as client, pytest.raises(ValidationError):
         call(client.teams)
     assert seen == []
+
+
+@pytest.mark.parametrize("target", ["team", "", None])
+def test_template_team_placement(target: str | None) -> None:
+    seen: list[httpx.Request] = []
+    template = {"id": "tpl", "team_id": target or None}
+    with recording_client(template, seen) as client:
+        assert client.templates.move_to_team("tpl", target, "other") == template
+        with pytest.raises(ValidationError):
+            client.templates.move_to_team("tpl/other", target)
+        with pytest.raises(ValidationError):
+            client.templates.move_to_team("tpl", " ")
+    assert len(seen) == 1
+    assert seen[0].method == "PUT"
+    assert seen[0].url.path == "/v1/accounts/other/templates/tpl/team"
+    assert _body(seen[0]) == {"team_id": target}

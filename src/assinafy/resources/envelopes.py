@@ -105,10 +105,11 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             "verification_method",
             "notification_methods",
             "embedded",
+            "sign_as",
         }:
             raise ValidationError(
                 "Envelope signers accept only id, verification_method, "
-                "notification_methods and embedded (no step or sign_as)"
+                "notification_methods, embedded and sign_as (no step)"
             )
         normalized = build_assignment_payload({"signers": [signer]})["signers"][0]
         signer_id = normalized["id"]
@@ -227,7 +228,10 @@ class EnvelopeResource(BaseResource):
         a plan with automatic reminders (``403`` ``PlanRestricted`` otherwise,
         the free plan included) and any other value is refused before the
         request. Signers take ``id`` plus optional ``verification_method``,
-        ``notification_methods`` and ``embedded``. Each document takes ``id``,
+        ``notification_methods``, ``embedded`` and ``sign_as``. One capacity per
+        signer applies to every document they sign, including later additions.
+        The estimate checks the capacity without charging for it.
+        Each document takes ``id``,
         ``signer_ids`` and optional ``method`` (``virtual``/``collect``),
         ``entries`` (collect pages and fields, as on an assignment),
         ``expires_at`` (ISO date/datetime, Unix seconds or null) and
@@ -277,7 +281,7 @@ class EnvelopeResource(BaseResource):
     ) -> dict[str, Any]:
         """``POST /accounts/{accountId}/envelopes/estimate-cost`` — price a creation.
 
-        Request body: the complete :meth:`create` body; ``max_total_credits`` is
+        Send the :meth:`create` body with the same ``signers``. ``max_total_credits`` is
         dropped. ``reminder`` is checked as on creation and prices nothing.
         The same plan and free-workspace signer limits apply (``403``).
         No documents, invitations or charges are created. Balances,
@@ -406,6 +410,7 @@ class EnvelopeResource(BaseResource):
              "expires_at": "2026-12-31", "copy_receiver_ids": [],
              "max_total_credits": 0}
 
+        Collect documents need ``entries`` as in :meth:`create`.
         Only existing envelope signers can be named; they receive a new
         envelope invitation. Charges only digital-certificate signatures. An
         envelope holds up to 20 documents at a time and 60 over its life,

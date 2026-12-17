@@ -10,14 +10,15 @@ from .base import BaseResource
 
 
 class TeamResource(BaseResource):
-    """Workspace teams: which members see which documents and envelopes.
+    """Workspace teams: visibility of documents, envelopes and templates.
 
+    Members see all team templates, regardless of visibility.
     A document or envelope filed under a team is seen by the team's members
     (for a ``sender`` team, each record only by its sender) and by owners; one
     with no team is seen by the whole workspace. A record a member does not see
     answers 404 to them and is left out of lists. File records with
-    :meth:`DocumentResource.move_to_team` and
-    :meth:`EnvelopeResource.move_to_team`.
+    :meth:`DocumentResource.move_to_team`, :meth:`EnvelopeResource.move_to_team`
+    and :meth:`TemplateResource.move_to_team`.
 
     Owners manage teams and decide which API keys and OAuth grants see every
     team. Plans without the Teams feature answer 403 with code
@@ -113,7 +114,7 @@ class TeamResource(BaseResource):
     ) -> dict[str, Any]:
         """``DELETE /accounts/{account_id}/teams/{team_id}`` — delete a team.
 
-        Owners only. A team that still holds documents or envelopes answers
+        Owners only. A team that still holds documents, envelopes or templates answers
         409 unless ``move_to_team_id`` says where they go first: another team's
         ID (naming this team raises :class:`~assinafy.errors.ValidationError`,
         the API's 400), or ``""`` for no team (the whole workspace sees them). It is sent as
@@ -143,7 +144,7 @@ class TeamResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}/teams/{team_id}/move`` — move everything a team holds.
 
-        Owners only. Files every document and envelope of the team under
+        Owners only. Files every document, envelope and template of the team under
         ``target_team_id``, or under no team when it is ``None`` (sent as JSON
         ``null``; the API refuses an empty string, and naming this team raises
         :class:`~assinafy.errors.ValidationError`, the API's 400). Moving into a team needs
@@ -157,7 +158,7 @@ class TeamResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            {"documents": 12, "envelopes": 2}
+            {"documents": 12, "envelopes": 2, "templates": 3}
         """
         if target_team_id == "":
             raise ValidationError("Use None for a bulk move without a team_id")

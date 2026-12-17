@@ -327,7 +327,7 @@ class TestAssignmentResource:
             "signers": [{"verification_method": "Whatsapp"}],
         }
 
-    def test_estimate_cost_accepts_legacy_ids_but_omits_them_from_wire_body(self) -> None:
+    def test_estimate_cost_preserves_ids(self) -> None:
         captured_body: list[object] = []
 
         class MockHttp:
@@ -338,7 +338,7 @@ class TestAssignmentResource:
         AssignmentResource(MockHttp(), "acc").estimate_cost(
             "doc", {"signers": [{"id": "signer-1"}]}
         )
-        assert captured_body[0] == {"method": "virtual", "signers": [{}]}
+        assert captured_body[0] == {"method": "virtual", "signers": [{"id": "signer-1"}]}
 
     @pytest.mark.parametrize("operation", ["create", "estimate_cost"])
     def test_collect_rejects_digital_certificate_with_stable_code(self, operation: str) -> None:
@@ -361,7 +361,7 @@ class TestAssignmentResource:
         with pytest.raises(ValidationError, match="At least one signer"):
             resource.estimate_cost("doc", payload)  # type: ignore[arg-type]
 
-    def test_estimate_cost_accepts_and_strips_assignment_signer_keys(self) -> None:
+    def test_estimate_cost_preserves_assignment_signer_keys(self) -> None:
         sent: list[object] = []
 
         class MockHttp:
@@ -374,7 +374,14 @@ class TestAssignmentResource:
             "doc",
             {"signers": [{"id": "s", "step": 1, "embedded": True, "verification_method": "Email"}]},
         )
-        assert sent == [{"method": "virtual", "signers": [{"verification_method": "Email"}]}]
+        assert sent == [
+            {
+                "method": "virtual",
+                "signers": [
+                    {"id": "s", "step": 1, "embedded": True, "verification_method": "Email"}
+                ],
+            }
+        ]
 
     @pytest.mark.parametrize(
         "payload",
@@ -599,7 +606,7 @@ def test_signer_capacity_is_validated_and_sent(capacity: object, method: str) ->
         assert "sign_as" not in signer
     else:
         assert signer["sign_as"] == capacity
-    assert ("id" in signer) == (method == "create")
+    assert signer["id"] == "s"
 
 
 @pytest.mark.parametrize("capacity", ["witness", "", [], True, 1])
@@ -616,7 +623,7 @@ def test_unknown_capacity_fails_before_io(capacity: object) -> None:
         ["s", "S "],
     ],
 )
-def test_a_signer_cannot_be_listed_twice(signers: list[object]) -> None:
+def test_duplicate_signers_require_two_explicit_capacities(signers: list[object]) -> None:
     with pytest.raises(ValidationError, match="only once"):
         build_assignment_payload({"signers": signers})
 
@@ -660,3 +667,84 @@ def test_certificate_signer_without_steps_must_be_alone() -> None:
 def test_rejects_invalid_copy_receivers(receivers: object) -> None:
     with pytest.raises(ValidationError, match="copy_receiver_ids"):
         build_assignment_payload({"signers": ["a"], "copy_receiver_ids": receivers})
+
+
+@pytest.mark.parametrize("method", ["virtual", "collect"])
+def test_two_capacities_share_one_contact_in_estimate_and_create(method: str) -> None:
+    capacities = ["LegalRepresentative", "AttorneyInFact"]
+    signers = [{"id": "signer-1", "sign_as": capacity} for capacity in capacities]
+    signers[1]["verification_method"] = "Email"
+    body: dict[str, Any] = {"method": method, "signers": signers}
+    if method == "collect":
+        field = COLLECT_ENTRIES[0]["fields"][0]
+        body["entries"] = [
+            {
+                "page_id": "page-1",
+                "fields": [{**field, "sign_as": capacity} for capacity in capacities],
+            }
+        ]
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        client.assignments.estimate_cost("doc", body)
+        client.assignments.create("doc", body)
+    assert [json.loads(r.content) for r in seen] == [body, body]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"id": "S"},
+        {"sign_as": "Buyer"},
+        {"step": 2},
+        {"embedded": True},
+        {"notification_methods": ["Whatsapp"]},
+        {"verification_method": "DigitalCertificate"},
+    ],
+)
+def test_dual_capacity_requires_matching_contact_settings(change: dict[str, Any]) -> None:
+    signers = [{"id": "s", "sign_as": "Buyer"}, {"id": "s", "sign_as": "Seller", **change}]
+    with pytest.raises(ValidationError, match="capacities"):
+        build_assignment_payload({"signers": signers})
+
+
+def test_one_certificate_signer_can_have_two_capacities_but_not_three() -> None:
+    signers = [
+        {"id": "s", "verification_method": "DigitalCertificate", "sign_as": capacity}
+        for capacity in ("Buyer", "Witness", "Party")
+    ]
+    for estimate in (True, False):
+        body = build_assignment_payload({"signers": signers[:2]}, allow_signers_without_id=estimate)
+        assert body["signers"] == signers[:2]
+    with pytest.raises(ValidationError, match="capacities"):
+        build_assignment_payload({"signers": signers})
+
+
+@pytest.mark.parametrize("capacity", [None, "Witness", "Buyer"])
+@pytest.mark.parametrize("estimate", [True, False])
+def test_each_capacity_requires_matching_collect_fields(
+    capacity: str | None, estimate: bool
+) -> None:
+    field = COLLECT_ENTRIES[0]["fields"][0]
+    body = {
+        "method": "collect",
+        "signers": [{"id": "signer-1", "sign_as": k} for k in ("Buyer", "Seller")],
+        "entries": [
+            {
+                "page_id": "page-1",
+                "fields": [{**field, "sign_as": "Buyer"}, {**field, "sign_as": capacity}],
+            }
+        ],
+    }
+    with pytest.raises(ValidationError, match="sign_as|capacity"):
+        build_assignment_payload(body, allow_signers_without_id=estimate)
+
+
+@pytest.mark.parametrize("fields", [None, [None], [{"signer_id": []}], [{"signer_id": False}]])
+def test_dual_capacity_pricing_rejects_malformed_fields(fields: Any) -> None:
+    body = {
+        "method": "collect",
+        "signers": [{"id": "s", "sign_as": k} for k in ("Buyer", "Seller")],
+        "entries": [{"fields": fields}],
+    }
+    with pytest.raises(ValidationError, match="fields|field"):
+        build_assignment_payload(body, allow_signers_without_id=True)

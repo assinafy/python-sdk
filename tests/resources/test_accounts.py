@@ -417,3 +417,28 @@ def test_update_customer_refuses_an_empty_address_alone(address: dict[str, objec
     ):
         client.accounts.update_customer({"address": address})
     assert seen == []
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_update_workspace_mfa_policy(enabled: bool) -> None:
+    seen: list[httpx.Request] = []
+    body = {"require_mfa": enabled}
+    with recording_client(body, seen) as client:
+        assert client.accounts.update(body) == body
+        with pytest.raises(ValidationError, match="require_mfa"):
+            client.accounts.update({"require_mfa": 1})
+    assert len(seen) == 1
+    assert json.loads(seen[0].content) == body
+
+
+def test_logo_metadata_and_legacy_return() -> None:
+    seen: list[httpx.Request] = []
+    data = {"mime_type": "image/png", "version": 42, "updated_at": None}
+    image = {"buffer": b"image", "file_name": "logo.png"}
+    with recording_client(data, seen) as client:
+        assert client.accounts.upload_logo_details(image, "other") == data
+        assert client.accounts.upload_logo(image) is None
+        with pytest.raises(ValidationError, match="empty"):
+            client.accounts.upload_logo_details({**image, "buffer": b""})
+    assert [r.url.path for r in seen] == ["/v1/accounts/other/logo", "/v1/accounts/acc/logo"]
+    assert all(r.method == "POST" and b'name="file"' in r.content for r in seen)

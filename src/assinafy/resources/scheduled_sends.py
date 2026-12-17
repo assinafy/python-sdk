@@ -50,7 +50,7 @@ class ScheduledSendResource(BaseResource):
             {"send_at": "2026-12-01T12:00:00Z", "method": "virtual",
              "signers": [{"id": "signer-id", "sign_as": "Witness"}],
              "message": "Please sign", "expires_at": "2026-12-31T23:59:59Z",
-             "copy_receiver_ids": [], "reminder": "weekly",
+             "copy_receiver_ids": [], "reminder": "weekly", "require_scroll_to_end": true,
              "max_total_credits": 0}
 
         Collect uses entries as documented by assignments.create(), but at

@@ -27,22 +27,25 @@ class UserResource(BaseResource):
     def me(self) -> dict[str, Any]:
         """``GET /users/self`` — return the authenticated user.
 
-        OpenAPI documents a direct user object containing ``id``, ``name``,
-        ``email``, nullable ``telephone`` / ``government_id``, verification and
-        terms flags, nullable ``language``, ``is_password_set``, ``is_mfa_enabled``,
-        ``created_at`` and nullable ``to_be_deleted_at``. The API may wrap that
-        user beside ``accounts``. Both representations pass through unchanged.
+        Returns ``user`` and the user's ``accounts``. The user's ``is_mfa_enabled``
+        records their own setting. Each workspace sets its own ``require_mfa``
+        login policy. Older direct user objects also pass through unchanged.
 
         Request body: none. OAuth tokens receive ``403``; use
         :meth:`~assinafy.resources.oauth.OAuthResource.userinfo` for OAuth identity.
 
         Example response (``data`` envelope unwrapped)::
 
-            {"id": "user-id", "name": "Example User", "email": "user@example.com",
-             "telephone": null, "government_id": null, "is_email_verified": true,
-             "has_accepted_terms": true, "language": "en",
-             "is_password_set": true, "is_mfa_enabled": false,
-             "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null}
+            {"user": {"id": "user-id", "name": "Example User", "email": "user@example.com",
+                      "telephone": null, "government_id": null, "is_email_verified": true,
+                      "has_accepted_terms": true, "language": "en",
+                      "is_password_set": true, "is_mfa_enabled": false,
+                      "created_at": "2026-06-03T03:54:16Z", "to_be_deleted_at": null},
+             "accounts": [{"resource": "account", "id": "account-id", "name": "Acme Inc.",
+                           "primary_color": "aabbcc", "secondary_color": "112233",
+                           "notification_sender_type": "User", "require_mfa": false,
+                           "roles": ["owner"], "is_delete_allowed": true,
+                           "created_at": "2026-06-03T03:54:16Z"}]}
 
         ``language`` is ``"pt-BR"``, ``"en"`` or null until the user chooses one.
         """
@@ -68,10 +71,8 @@ class UserResource(BaseResource):
               "documents_sent": 37, "signature_requests": 61,
               "signature_requests_notification_email": 55,
               "signature_requests_notification_whatsapp": 18,
-              "signature_requests_notification_bypass": 3,
               "signature_requests_verification_email": 48,
               "signature_requests_verification_whatsapp": 6,
-              "signature_requests_verification_bypass": 3,
               "signature_requests_verification_digital_certificate": 4,
               "signature_requests_viewed": 44,
               "signature_requests_completed": 52,

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import builtins
 import math
+from collections import Counter
 from typing import Any
 
 from ..errors import ValidationError
-from ..types import ASSIGNMENT_METHODS, SIGNER_CAPACITIES, SignerReference
+from ..types import ASSIGNMENT_METHODS, SignerReference
 from ..utils import (
     QUERY_PARAM_ALIASES,
     clean_params,
@@ -14,6 +15,7 @@ from ..utils import (
     validate_decline_reason,
     validate_expiration,
     validate_reminder,
+    validate_signer_capacity,
     validate_signer_methods,
 )
 from .base import BaseResource
@@ -39,6 +41,7 @@ _ASSIGNMENT_FIELDS = frozenset(
         "copy_receiver_ids",
         "copy_receivers",
         "reminder",
+        "require_scroll_to_end",
         "entries",
         "max_total_credits",
     }
@@ -63,8 +66,8 @@ def build_assignment_payload(
     ``allow_signers_without_id`` is for ``estimate-cost`` callers that supply
     signer descriptors without IDs. ``virtual`` needs at least one signer;
     ``collect`` needs ``entries`` and may leave ``signers`` out (the field owners
-    sign), but each signer it lists must own a field. A signer listed twice,
-    also when the IDs differ only in case or surrounding spaces, is refused.
+    sign), but each signer it lists must own a field. Listing a signer twice
+    requires two explicit, distinct capacities and matching signing settings.
     """
     if not isinstance(payload, dict):
         raise ValidationError("Assignment payload must be a mapping")
@@ -103,6 +106,9 @@ def build_assignment_payload(
     ):
         raise ValidationError("copy_receiver_ids must be a list of signer IDs")
     validate_reminder(payload.get("reminder"))
+    require_scroll = payload.get("require_scroll_to_end")
+    if require_scroll is not None and not isinstance(require_scroll, bool):
+        raise ValidationError("require_scroll_to_end must be boolean")
 
     if not signers and method == "virtual":
         raise ValidationError(
@@ -119,6 +125,7 @@ def build_assignment_payload(
             "expires_at": payload.get("expires_at"),
             "copy_receiver_ids": copy_receivers,
             "reminder": payload.get("reminder"),
+            "require_scroll_to_end": require_scroll,
             "entries": entries,
             "max_total_credits": payload.get("max_total_credits"),
         }
@@ -132,11 +139,9 @@ def build_assignment_payload(
                 'DigitalCertificate signers require method="virtual"',
                 {"code": "digital_certificate_requires_virtual_method"},
             )
-        if not allow_signers_without_id:
-            _validate_signer_steps(normalised)
-            keys = [signer["id"].strip().casefold() for signer in normalised]
-            if len(keys) != len(set(keys)):
-                raise ValidationError("Each signer may be listed only once")
+        _validate_signers(
+            normalised, entries if method == "collect" else None, allow_signers_without_id
+        )
         body["signers"] = normalised
     if entries is not None and not allow_signers_without_id:
         _validate_collect_entries(entries)
@@ -148,6 +153,69 @@ def build_assignment_payload(
             if not signer_ids <= field_signers:
                 raise ValidationError("Every listed collect signer must own a field")
     return body
+
+
+def _signing_settings(signer: dict[str, Any]) -> tuple[str, str, int | None, bool]:
+    """Resolve the default verification method, channel, step and embedding."""
+    channels = signer.get("notification_methods") or []
+    verification = signer.get("verification_method") or (channels[0] if channels else "Email")
+    channel = channels[0] if channels else ("Whatsapp" if verification == "Whatsapp" else "Email")
+    return verification, channel, signer.get("step"), signer.get("embedded", False)
+
+
+def _validate_signers(
+    signers: list[dict[str, Any]], entries: list[dict[str, Any]] | None, estimate: bool
+) -> None:
+    contacts: dict[str | int, dict[str, Any]] = {}
+    pairs: dict[str, set[str]] = {}
+    for index, signer in enumerate(signers):
+        # Pricing counts rows independently unless both ID and capacity are explicit.
+        if estimate and ("id" not in signer or "sign_as" not in signer):
+            contacts[index] = signer
+            continue
+        sid = signer["id"]
+        key = sid.strip().casefold()
+        if key not in contacts:
+            contacts[key] = signer
+            continue
+        first = contacts[key]
+        if (
+            sid != first["id"]
+            or sid != sid.strip()
+            or sid in pairs
+            or "sign_as" not in first
+            or "sign_as" not in signer
+            or first["sign_as"] == signer["sign_as"]
+            or _signing_settings(first) != _signing_settings(signer)
+        ):
+            raise ValidationError(
+                "List a signer only once unless signing in two distinct capacities "
+                "with identical settings"
+            )
+        pairs[sid] = {first["sign_as"], signer["sign_as"]}
+
+    _validate_signer_steps(list(contacts.values()), estimate=estimate)
+    if entries is None or not pairs:
+        return
+    placed: dict[str, set[str]] = {sid: set() for sid in pairs}
+    for entry in entries:
+        fields = entry.get("fields", [])
+        if not isinstance(fields, list):
+            raise ValidationError("Collect entry fields must be a list")
+        for field in fields:
+            if not isinstance(field, dict):
+                raise ValidationError("Invalid collect field attributes")
+            owner = field.get("signer_id")
+            if isinstance(owner, bool) or not isinstance(owner, (str, int, float)):
+                raise ValidationError("Collect field signer_id is required")
+            sid = str(owner)
+            if sid in pairs:
+                capacity = field.get("sign_as")
+                if not isinstance(capacity, str) or capacity not in pairs[sid]:
+                    raise ValidationError("Each dual-capacity field needs a matching sign_as")
+                placed[sid].add(capacity)
+    if placed != pairs:
+        raise ValidationError("Each signing capacity requires a field")
 
 
 def _validate_collect_entries(entries: list[dict[str, Any]]) -> None:
@@ -163,6 +231,7 @@ def _validate_collect_entries(entries: list[dict[str, Any]]) -> None:
             if not isinstance(field, dict) or field.keys() - {
                 "signer_id",
                 "field_id",
+                "sign_as",
                 "display_settings",
             }:
                 raise ValidationError("Invalid collect field attributes")
@@ -213,10 +282,7 @@ def _normalise_signer_ref(ref: SignerReference, allow_without_id: bool) -> dict[
         notification_methods = ref.get("notification_methods")
         validate_signer_methods(verification_method, notification_methods, ref.get("embedded"))
         capacity = ref.get("sign_as")
-        if capacity is not None and (
-            not isinstance(capacity, str) or capacity not in SIGNER_CAPACITIES
-        ):
-            raise ValidationError("Invalid signer sign_as capacity")
+        validate_signer_capacity(capacity)
         step = ref.get("step")
         if step is not None and (not isinstance(step, int) or isinstance(step, bool) or step < 1):
             raise ValidationError("Signer step must be a positive integer")
@@ -236,19 +302,17 @@ def _normalise_signer_ref(ref: SignerReference, allow_without_id: bool) -> dict[
     raise ValidationError("Invalid signer reference", {"ref": ref})
 
 
-def _validate_signer_steps(signers: list[dict[str, Any]]) -> None:
+def _validate_signer_steps(signers: list[dict[str, Any]], *, estimate: bool) -> None:
     steps = [signer.get("step") for signer in signers]
-    if any(step is not None for step in steps):
+    if not estimate and any(step is not None for step in steps):
         if any(step is None for step in steps):
             raise ValidationError("Every signer must provide step when signing order is used")
         unique_steps = sorted({step for step in steps if step is not None})
         if unique_steps != list(range(1, len(unique_steps) + 1)):
             raise ValidationError("Signer steps must be contiguous starting at 1")
+    counts = Counter(steps)
     for signer, step in zip(signers, steps, strict=True):
-        if (
-            signer.get("verification_method") == "DigitalCertificate"
-            and sum(other_step == step for other_step in steps) > 1
-        ):
+        if signer.get("verification_method") == "DigitalCertificate" and counts[step] > 1:
             raise ValidationError("DigitalCertificate signers must be alone in their step")
 
 
@@ -267,20 +331,7 @@ def _build_estimate_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "At least one signer is required for a cost estimate",
             {"signers": payload.get("signers") or payload.get("signer_ids")},
         )
-    body = build_assignment_payload(
-        payload,
-        allow_signers_without_id=True,
-    )
-    if "signers" in body:
-        body["signers"] = [
-            {
-                key: value
-                for key, value in signer.items()
-                if key in {"verification_method", "notification_methods", "sign_as"}
-            }
-            for signer in body["signers"]
-        ]
-    return body
+    return build_assignment_payload(payload, allow_signers_without_id=True)
 
 
 class AssignmentResource(BaseResource):
@@ -440,7 +491,15 @@ class AssignmentResource(BaseResource):
         ``sign_as`` takes a :class:`~assinafy.types.SignerCapacity`
         (for example Witness); omitted/null means Sign. It is fixed at creation
         and printed on the certificate, absent from invitations and webhooks.
-        Read it with documents.signer_capacities(). Each signer has one capacity.
+        Read it with documents.signer_capacities(). For two capacities send
+        ``[{"id": "s", "sign_as": "Buyer"}, {"id": "s", "sign_as": "Witness"}]``
+        in ``signers``. Repeat the exact ID with matching methods, step and
+        embedding. The contact is invited, charged and verified once, and
+        signs once. For collect, put the matching ``sign_as`` on each of that
+        contact's fields, with at least one field per capacity.
+
+        Set ``require_scroll_to_end`` to true to require a scroll declaration
+        before signing. False, null and omission leave the requirement off.
         See :func:`build_assignment_payload`
         for full normalization rules.
 
@@ -516,8 +575,7 @@ class AssignmentResource(BaseResource):
         owners. A signer listed there (to set its methods, step, capacity or
         ``embedded``) must own at least one field, matched by exact ID (the
         API compares these case-sensitively). A collect assignment needs at
-        least one placed field. In either method a signer
-        may be listed only once.
+        least one placed field per capacity for a contact with two capacities.
 
         ``DigitalCertificate`` signers require ``method="virtual"``. A collect
         assignment raises :class:`~assinafy.errors.ValidationError` with the
@@ -570,16 +628,18 @@ class AssignmentResource(BaseResource):
         ``documents:write``. The published body accepts optional ``method``,
         ``entries``, and signer
         pricing descriptors containing ``verification_method`` and
-        ``notification_methods``, plus ``sign_as`` (capacity). A descriptor's
-        ``id``, ``step`` and ``embedded`` are accepted and left out of the wire
-        body, so the signer list of :meth:`create` can be priced as it is.
+        ``notification_methods``, plus optional ``sign_as``, ``id``, ``step``
+        and ``embedded``. Pass the same signer list as :meth:`create` to price
+        both capacities of one contact once. Without an explicit capacity
+        on both entries the API prices them separately.
         The document marks ``signers`` required only
         for ``virtual``, but the API prices per signer in both modes and
         rejects a signer-less estimate with ``400``, so the SDK requires at
         least one signer locally. Collect estimate ``entries`` are objects with no
         published member schema, so their keys are forwarded; the placement
-        validation used by :meth:`create` does not apply to pricing descriptors.
-        ``DigitalCertificate`` signers require ``method="virtual"``; a collect
+        checks here cover only fields belonging to dual-capacity contacts.
+        Pricing permits partial step numbering, but each ``DigitalCertificate``
+        signer still needs a separate step and ``method="virtual"``. A collect
         estimate raises :class:`~assinafy.errors.ValidationError` with
         ``errors["code"] == "digital_certificate_requires_virtual_method"``
         before any request.
@@ -708,6 +768,9 @@ class AssignmentResource(BaseResource):
         :meth:`~assinafy.resources.signers.SignerResource.verify_code` first.
 
         ``expand="envelope"`` adds the code's envelope ``{id, name}`` or null.
+        Include ``require_scroll_to_end`` in ``expand`` to receive the top-level
+        boolean on open sessions. When true, wait for the signer to scroll
+        to the end before enabling the signing action.
         ``document_id`` opens another document in the same envelope that this
         signer is on; their channel verification carries across. After the
         signer finishes all their documents for more than 30 minutes (or the
@@ -744,7 +807,8 @@ class AssignmentResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"resource": "document", "id": "document-id", "account_id": "account-id",
-             "template_id": null, "name": "contract.pdf", "status": "metadata_ready",
+             "template_id": null, "team_id": null, "name": "contract.pdf",
+             "status": "pending_signature", "require_scroll_to_end": true,
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
@@ -759,13 +823,16 @@ class AssignmentResource(BaseResource):
                                 "whatsapp_phone_number": null, "government_id": null,
                                 "has_accepted_terms": true, "verification_method": "Email",
                                 "notification_methods": ["Email"], "completed": false},
+             "is_signer_access_closed": false,
+             "certified_copy": {"available": false, "notification_method": null,
+                                "resends_left": null},
              "verification_code": null, "verification_url": null, "pages": [],
              "created_at": "2026-06-03T03:54:16Z",
              "updated_at": "2026-06-03T03:54:17Z"}
         """
         if has_accepted_terms is not None and not isinstance(has_accepted_terms, bool):
             raise ValidationError("has_accepted_terms must be boolean")
-        expansion = normalize_expand(expand, frozenset({"envelope"}))
+        expansion = normalize_expand(expand, frozenset({"envelope", "require_scroll_to_end"}))
         doc_id = None if document_id is None else self._path_id(document_id, "Document ID")
         query = self._signer_query(
             signer_access_code,
@@ -784,8 +851,14 @@ class AssignmentResource(BaseResource):
         assignment_id: str,
         entries: builtins.list[dict[str, Any]],
         signer_access_code: str,
+        *,
+        scrolled_to_end: bool | None = None,
     ) -> dict[str, Any]:
         """``POST /documents/{document_id}/assignments/{assignment_id}``.
+
+        Send ``scrolled_to_end=True`` in the query only after the signer reaches
+        the end. This is a declaration by the signing page. Omitting it when
+        required returns HTTP 400 with code ``ScrollToEndRequired``.
 
         Submits a signer's completed items. ``entries`` is sent as the raw JSON
         request body. Virtual assignments have no input fields and use ``[]``
@@ -828,7 +901,7 @@ class AssignmentResource(BaseResource):
         """
         doc_id = self._path_id(document_id, "Document ID")
         asg_id = self._path_id(assignment_id, "Assignment ID")
-        query = self._signer_query(signer_access_code)
+        query = self._signer_query(signer_access_code, scrolled_to_end=scrolled_to_end)
         if not isinstance(entries, list) or any(
             not isinstance(entry, dict)
             or any(

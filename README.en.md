@@ -183,6 +183,10 @@ Allowed pairings: `Email` → notify by `Email`; `Whatsapp` → notify by
 `Whatsapp`; `DigitalCertificate` and `IdDocumentFaceMatchBasic` → notify by `Email` **or** `Whatsapp`. Only one
 notification method per signer, and an invalid pairing raises `ValidationError` before sending a request.
 
+Email recipients with a confirmed Assinafy account can also sign email-verified
+requests from their account. That path skips the emailed code and the
+`signer_email_verified` event. Track completion with `signer_signed_document`.
+
 ### ICP-Brasil digital certificate (A1/A3)
 
 Requires the **Digital Certificate** feature on the account (Standard and Pro
@@ -401,8 +405,10 @@ To enforce the price at send time, pass `max_total_credits=estimate["total_credi
 as a payload field to assignment creation or template options. The API rejects a
 higher current total with 409 `CreditCeilingExceeded` without sending or charging.
 
-The estimate body takes only pricing descriptors — the SDK strips signer IDs
-from the wire, since they are not part of the estimate contract.
+Pass the same `signers` list to pricing and creation. Pricing accepts descriptors
+without IDs and preserves supplied IDs, steps, embedding and capacities.
+Include the exact ID and both capacities to price one contact only once.
+Certificate signers must be alone in their step even for estimates.
 
 ### 4. Request the signatures
 
@@ -487,9 +493,24 @@ channel again; call `estimate_resend_cost()` first when the cost must be known.
 without signing; the legacy `copy_receivers` key is still accepted and sent as
 `copy_receiver_ids`. `reminder` (`"daily"`, `"weekly"` or `None`) schedules
 automatic reminders and needs that plan feature (403 `PlanRestricted`
-otherwise). A signer may appear once per assignment, `notification_methods` may
+otherwise). The `notification_methods` list may
 be empty to let the API infer it, and a `collect` assignment may omit `signers`
 when every placed field names its owner.
+
+For one contact signing in two capacities, supply two entries in `signers`.
+
+```python
+signers = [
+    {"id": signer_id, "sign_as": "LegalRepresentative"},
+    {"id": signer_id, "sign_as": "AttorneyInFact"},
+]
+```
+
+Both entries need the exact same ID, verification and notification methods,
+step and embed setting. The signer receives one invitation, incurs one charge
+and signs once. Each collect field for this person needs its own matching
+`sign_as`, with at least one field for each capacity. The certificate and
+`documents.signer_capacities()` show both capacities.
 
 ### 5. The signer's side
 
@@ -510,6 +531,15 @@ client.signers.confirm_data(
 )
 view = client.assignments.get_for_signer(signer_access_code)
 ```
+
+Set `"require_scroll_to_end": True` on an immediate or scheduled assignment to
+require the signer to scroll to the end. Read the flag on an open session with
+`client.assignments.get_for_signer(signer_access_code, expand="require_scroll_to_end")`.
+When required, enable signing only after scrolling to the end, then pass
+`scrolled_to_end=True` to `assignments.sign()`. On `signer_documents.sign_multiple()`
+this declares that the signer reached the end of every listed document. A missing
+declaration returns HTTP 400 with `ScrollToEndRequired`. The certificate records
+the declaration. The page cannot establish whether the signer read the text.
 
 A virtual assignment submits an empty item list. Before collect signing, upload
 both `signature` and `initial` images, even if no initials field was placed:
@@ -710,7 +740,7 @@ first result regardless of body; an in-progress request returns 409
 `CreditCeilingExceeded`. No SDK request is automatically retried.
 
 The request supports `message`, `reminder` (`"daily"`/`"weekly"`, a plan
-feature), signer `notification_methods`/`embedded`, and
+feature), signer settings (`notification_methods`, `embedded`, `sign_as`) and
 per-document `method`, `entries`, `expires_at` and `copy_receiver_ids`. Collect
 entries use the same page/field geometry as assignments. All signers must appear
 on a document; certificate signers are alone on each virtual document. Envelopes
@@ -719,7 +749,7 @@ The server checks membership, state and contact availability. Creation, estimati
 and adding documents need the Envelopes plan feature. A successful creation does
 not guarantee invitation delivery; inspect assignment `notification_history`.
 
-`move_to_team(id, team_id)` files the envelope and its documents under a team
+`envelopes.move_to_team(id, team_id)` files the envelope and its documents under a team
 (`None` for no team).
 `update(id, {"message": None, "document_ids": [...]})` clears the message and
 reorders all current documents without sending notices. `add_document(id, entry)`
@@ -829,7 +859,9 @@ JointDebtor, PartyJointDebtor, ContractingParty, ContractedParty, Landlord, Tena
 Buyer, Seller, AttorneyInFact, LegalRepresentative, Employer or Employee.
 Omitted/null means Sign. A capacity is fixed at creation, printed as the sender's
 statement on the certificate, and absent from invitations, signing pages and
-webhooks. Templates and envelopes do not accept `sign_as`.
+webhooks. Template creation and pricing take a capacity per signer role.
+Copy receivers ignore it. Envelopes take one capacity per signer, including
+on documents added later. Scheduled sends follow the corresponding creation rules.
 
 ```python
 capacities = client.documents.signer_capacities(document_id)
@@ -1271,7 +1303,7 @@ created_account = client.accounts.update({"name": "SDK Example Updated"}, create
 theme = client.accounts.theme(created_id)
 stats = client.accounts.stats("monthly", account_id=created_id)
 daily_stats = client.accounts.stats("daily", "2026-08", account_id=created_id)
-client.accounts.upload_logo({"file_path": "./logo.png"}, created_id)
+logo = client.accounts.upload_logo_details({"file_path": "./logo.png"}, created_id)
 logo_bytes = client.accounts.download_logo(created_id)
 client.accounts.delete_logo(created_id)
 
@@ -1287,8 +1319,8 @@ first and setting `notification_sender_type` with `update()` is supported
 across deployed API versions.
 
 `accounts.get(expand="signing_features")` adds plan capability booleans for
-DigitalCertificate, VerificationIdDocumentFaceMatchBasic, WhatsappNotification
-and Embed; other keys may appear. `true` does not bypass contact, balance or
+DigitalCertificate, VerificationIdDocumentFaceMatchBasic, WhatsappNotification,
+Embed and Teams. Other keys may appear. `true` does not bypass contact, balance or
 assignment rules. `accounts.usage()` returns plan, documents_renewal_date and
 balances.documents/balances.credits (each balance/limit/spent).
 
@@ -1302,7 +1334,20 @@ changes only the supplied fields.
 policy. Owners may update it; identity-review email remains mandatory even when
 its event is disabled. Usage and policy operations refuse third-party OAuth.
 
+`accounts.upload_logo_details()` returns the stored logo's integer `version`,
+nullable `mime_type` and nullable `updated_at`. Use `accounts.upload_logo()` for
+the same multipart upload with a `None` return.
+
+`accounts.update({"require_mfa": True})` requires two-factor authentication for
+workspace members using the dashboard and first-party applications. The owner
+must enable it on their own account first (409 `OwnerMfaRequired`). Pass
+`False` to disable the policy. API keys and third-party OAuth grants are unaffected.
+
 ### Current user
+
+`users.me()` returns `user` and `accounts`. Check the user's `is_mfa_enabled`
+separately from each workspace's `require_mfa`. Older deployments may return
+the user directly.
 
 ```python
 user = client.users.me()
@@ -1377,8 +1422,8 @@ a pending render can return 503 with Retry-After.
 ### Templates
 
 ```python
-templates = client.templates.list({"search": "NDA", "per_page": 20})
-template = client.templates.get(template_id)
+templates = client.templates.list({"search": "NDA", "status": "Ready", "sort": "-updated_at"})
+template = client.templates.move_to_team(template_id, team_id)
 
 client.documents.create_from_template(
     template_id,
@@ -1391,6 +1436,17 @@ client.documents.estimate_cost_from_template(
     [{"role_id": "role-id", "verification_method": "Email"}],
 )
 ```
+
+`templates.list()` accepts comma-separated statuses and tag IDs. Valid statuses
+are New, Uploading, Uploaded, Processing, Ready and Failed. Every listed tag
+must match. Sort by name or updated_at, with a leading minus for descending order.
+
+`templates.move_to_team()` requires `templates:write` for OAuth. A creator may
+select a team they belong to. Owners may select any team or use `None` or
+`""` for no team. The returned template includes its nullable `team_id`.
+Every team member sees its templates even under sender visibility. New documents
+inherit the template's team. Omit `team_id` or supply that team on creation.
+Existing documents stay where they are.
 
 `get` remains for compatibility with deployments that serve the legacy
 single-template route and may return 404.
@@ -1422,7 +1478,7 @@ client.tags.delete(tag["id"])
 
 ### Teams
 
-On upload or template creation an empty `team_id` means no team, visible
+On upload or creation from a teamless template, an empty `team_id` means no team, visible
 throughout the workspace. Owners can move individual documents and envelopes
 out of a team with `None` or `""`. For `teams.move_contents`, use `None` only.
 
@@ -1447,7 +1503,7 @@ shows each member only what they sent. `set_member_credentials` decides whether
 a member's API key (`api_key`) and each OAuth grant (`oauth_grants`) reach every
 team (`True`) or only what the member sees (`False`); widening needs the Teams
 feature, narrowing never does, and OAuth applications are refused (403). Deleting
-a team that still holds files answers 409 unless `move_to_team_id` is given.
+a team that still holds documents, envelopes or templates answers 409 unless `move_to_team_id` is given.
 
 ### Signers
 
@@ -1772,7 +1828,8 @@ resource docstrings include their request fields, expansions and response varian
   "Account": {
     "resource": "account", "id": "account-id", "name": "Acme Inc.",
     "primary_color": "aabbcc", "secondary_color": "112233",
-    "notification_sender_type": "User", "roles": ["owner"], "limits": {"webhook_endpoints": 1},
+    "notification_sender_type": "User", "require_mfa": false,
+    "roles": ["owner"], "limits": {"webhook_endpoints": 1},
     "is_delete_allowed": true, "created_at": "2026-06-03T03:54:16Z"
   },
   "User": {

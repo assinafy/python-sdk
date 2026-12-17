@@ -2,6 +2,25 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.8.0] - 2026-12-17
+
+### Added
+
+- Assign one contact two signing capacities on virtual or collect assignments.
+  Template roles and envelope signers also accept `sign_as`.
+- Require scrolling to the end of a document on immediate or scheduled
+  assignments and submit the declaration on single or bulk signatures.
+- Move templates between teams with `templates.move_to_team()`.
+- Set the workspace login policy with `accounts.update({"require_mfa": True})`.
+- Read the stored image version, MIME type and timestamp with
+  `accounts.upload_logo_details()`. The existing `upload_logo()` returns `None`.
+
+### Fixed
+
+- Assignment estimates preserve signer IDs, steps and embed settings so a
+  contact signing in two capacities is priced once. Certificate signers
+  sharing a step with another contact are rejected before the request.
+
 ## [2.7.0] - 2026-12-14
 
 ### Added

@@ -56,7 +56,7 @@ request = {
     }],
 }
 estimate = client.assignments.estimate_cost(document["id"], {
-    "method": "virtual", "signers": [{"verification_method": "Email"}],
+    "method": request["method"], "signers": request["signers"],
 })
 if not estimate["has_sufficient_resources"]:
     raise RuntimeError("Saldo insuficiente para solicitar assinaturas")
@@ -65,6 +65,8 @@ assignment = client.assignments.create(document["id"], request)
 ```
 
 O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
+
+Se a mesma pessoa assinar em duas capacidades, repita o ID exato em `signers` com dois valores diferentes de `sign_as`, como `"Buyer"` e `"Witness"`. Use os mesmos métodos, passo e configuração de incorporação nas duas entradas. A pessoa recebe um convite e assina uma vez. Em `collect`, informe `sign_as` em cada campo dessa pessoa e inclua pelo menos um campo por capacidade.
 
 ### Verificação e notificação
 
@@ -79,7 +81,9 @@ Sem métodos informados, a API usa e-mail. Certificado digital aceita A1/A3 ICP-
 
 No fluxo biométrico, consulte `signers.identity_verification(code)` e inicie `signers.start_identity_verification(code, consent=True)` somente após obter consentimento. O workspace consulta a evidência com `assignments.identity_verification()` e conclui a análise com `assignments.review_identity_verification()`.
 
-O signatário recebe o convite e informa o código de verificação. Use o código de acesso da sessão apenas no fluxo do signatário. Ele é diferente do código de verificação. O link de convite não fornece acesso direto ao documento. Para A1/A3, use a página da Assinafy. Para o fluxo virtual por e-mail do exemplo, após o consentimento do signatário, use o código abaixo.
+O signatário recebe o convite e informa o código de verificação. Use o código de acesso da sessão apenas no fluxo do signatário. Ele é diferente do código de verificação. O link de convite não fornece acesso direto ao documento. Para A1/A3, use a página da Assinafy. Para o fluxo virtual por e-mail do exemplo, use o código abaixo após o consentimento do signatário.
+
+Para exigir a rolagem até o fim, envie `"require_scroll_to_end": True` no corpo do assignment imediato ou agendado. A interface inicia `chegou_ao_fim` com `False` e só muda para `True` quando o signatário alcança o fim do documento. Em `signer_documents.sign_multiple()`, a declaração vale para todos os documentos. Se faltar uma declaração obrigatória, a API retorna `400 ScrollToEndRequired`.
 
 ```python
 with AssinafyClient() as public_client:
@@ -87,13 +91,18 @@ with AssinafyClient() as public_client:
     public_client.signers.confirm_data(document["id"], signer_access_code, {
         "email": "signer@example.com", "has_accepted_terms": True,
     })
-    view = public_client.assignments.get_for_signer(signer_access_code)
+    view = public_client.assignments.get_for_signer(
+        signer_access_code, expand="require_scroll_to_end"
+    )
+    if view.get("require_scroll_to_end") and not chegou_ao_fim:
+        raise ValueError("Percorra o documento até o fim antes de assinar")
     signed = public_client.assignments.sign(
-        view["id"], view["assignment"]["id"], [], signer_access_code
+        view["id"], view["assignment"]["id"], [], signer_access_code,
+        scrolled_to_end=chegou_ao_fim,
     )
 ```
 
-O signatário pode alterar o idioma com `signers.set_language(code, "en")` ou interromper lembretes com `signers.stop_reminders(code)`. A certificação é assíncrona. Quando o servidor receber o evento `document_ready` e validar o webhook, consulte o documento pelo ID salvo no envio.
+O signatário pode alterar o idioma com `signers.set_language(code, "en")` ou interromper lembretes com `signers.stop_reminders(code)`. Uma pessoa com e-mail confirmado pode assinar pelo aplicativo sem gerar `signer_email_verified`. Acompanhe a assinatura pelo evento `signer_signed_document`. A certificação é assíncrona. Quando o servidor receber o evento `document_ready` e validar o webhook, consulte o documento pelo ID salvo no envio.
 
 ```python
 status = client.documents.get(document["id"])
@@ -129,6 +138,8 @@ document = client.documents.create_from_template(
 document = client.documents.wait_until_ready(document["id"])
 ```
 
+Para mover um template, use `client.templates.move_to_team(template_id, team_id)` (OAuth `templates:write`). Os documentos futuros herdam a equipe. Os anteriores mantêm sua visibilidade. Em templates e envelopes, cada signatário pode receber uma capacidade com `sign_as`.
+
 Use `idempotency_key=` para recuperar uma criação de template após resposta perdida. Templates criam assignments de forma assíncrona: aguarde `assignment_created` antes de acessá-los; `wait_until_ready()` espera apenas a renderização.
 
 `client.contracts` lista, lê e atualiza termos, relaciona instrumentos, renova e encerra contratos. Escritas aceitam `updated_at` para impedir a sobrescrita de uma versão mais recente.
@@ -162,7 +173,7 @@ scheduled = client.scheduled_sends.create_assignment(
 )
 ```
 
-`create_envelope()` recebe o corpo do envelope mais `send_at`. Use uma data de uma hora a 90 dias no futuro. `list()`, `cancel()` e `send()` acompanham, cancelam ou enviam agora. Nenhum crédito é reservado ao agendar.
+`create_envelope()` recebe o corpo do envelope mais `send_at`. Use uma data de uma hora a 90 dias no futuro. `list()`, `cancel()` e `send()` acompanham, cancelam ou enviam agora. O agendamento exige plano pago ou contrato ativo. Nenhum crédito é reservado ao agendar.
 
 `sign_as="Witness"` na entrada do signatário define a capacidade impressa no certificado; leia-a com `documents.signer_capacities()`. `documents.notification_history()` informa entrega/abertura. `documents.set_watchers(id, [signer_id])` define contatos que recebem aviso ao concluir, recusar ou expirar, sem acesso ao documento. Veja [o fluxo detalhado](README.en.md#scheduled-sends-and-document-follow-up). Com o recurso Teams do plano, `client.teams` cria equipes e membros; `documents.upload(..., team_id=...)`, `documents.move_to_team()` e `envelopes.move_to_team()` definem quem vê cada arquivo.
 
@@ -185,13 +196,17 @@ authorization_url = transaction["authorization_url"]
 # No callback, use a query já analisada pelo framework.
 code = oauth.handle_callback(callback_query, transaction)
 tokens = oauth.exchange_code(code, transaction)
-connected = AssinafyClient(token=tokens["access_token"])
+with AssinafyClient(token=tokens["access_token"]) as connected:
+    workspace = connected.accounts.list()[0]
+    page = connected.documents.list(account_id=workspace["id"])
 ```
 
 PKCE S256, `state` e `iss` são obrigatórios. O código expira rapidamente e é de uso único. Cada refresh token também é de uso único; substitua-o atomicamente pelo novo valor retornado:
 
 ```python
+# Sob bloqueio exclusivo da conexão, leia o token atual e salve o novo par.
 new_tokens = oauth.refresh(tokens["refresh_token"])
+# Ao desconectar, revogue o refresh token mais recente.
 oauth.revoke(new_tokens["refresh_token"], token_type_hint="refresh_token")
 ```
 
@@ -214,9 +229,13 @@ Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Lista
 
 Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. Em produção, envie nomes em `documents.append_tags()` e `documents.replace_tags()`. Enviar um ID pode criar uma etiqueta com esse texto. Para remover uma etiqueta com `documents.detach_tag()`, use o ID retornado por `documents.list_tags()`.
 
-O upload e a criação por template aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
+O upload e a criação a partir de um template sem equipe aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
 
-Capture `AssinafyError`; use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
+Em `users.me()`, consulte `user.is_mfa_enabled` e a política `require_mfa` de cada workspace em `accounts`. Um proprietário com autenticação em dois fatores ativa pode exigi-la com `accounts.update({"require_mfa": True})`. A política se aplica ao painel e aos aplicativos da Assinafy. Use `accounts.upload_logo_details({"file_path": "logo.png"})` para obter `mime_type`, `version` e `updated_at` no envio da imagem.
+
+Se a API retornar `429 FreePlanEmailLimit`, aguarde o prazo de `retry_after` antes de enviar novos convites.
+
+Capture `AssinafyError` e use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 
 Veja [todos os recursos e payloads](README.en.md#resource-reference), incluindo uso do workspace, políticas de notificação, preferências push, cópias certificadas e rotação de webhook com sobreposição de 24 horas. Cada método público documenta verbo, rota, corpo e resposta. Recursos disponíveis em `AssinafyClient`: `accounts`, `assignments`, `contracts`, `documents`, `embed`, `envelopes`, `fields`, `scheduled_sends`, `signer_documents`, `signers`, `tags`, `teams`, `templates`, `users`, `webhooks` e a fábrica `oauth()`.
 

@@ -13,7 +13,13 @@ from typing import Any
 import httpx
 
 from .errors import ApiError, AssinafyError, NetworkError, ValidationError
-from .types import NOTIFICATION_METHODS, REMINDER_FREQUENCIES, VERIFICATION_METHODS, Logger
+from .types import (
+    NOTIFICATION_METHODS,
+    REMINDER_FREQUENCIES,
+    SIGNER_CAPACITIES,
+    VERIFICATION_METHODS,
+    Logger,
+)
 
 # Pythonic keyword -> documented hyphenated query/body key mapping.
 QUERY_PARAM_ALIASES = {
@@ -361,6 +367,12 @@ def validate_signer_methods(verification: Any, notifications: Any, embedded: Any
         raise ValidationError("embedded must be boolean")
     if embedded and verification not in {None, "Email", "Whatsapp"}:
         raise ValidationError("embedded signers require Email or Whatsapp verification")
+
+
+def validate_signer_capacity(value: Any) -> None:
+    """Check a certificate capacity. Omission or null means plain signing."""
+    if value is not None and (not isinstance(value, str) or value not in SIGNER_CAPACITIES):
+        raise ValidationError("Invalid signer sign_as capacity")
 
 
 def validate_reminder(value: Any) -> None:
