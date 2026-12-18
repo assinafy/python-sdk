@@ -2,6 +2,17 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.9.0] - 2026-12-18
+
+### Added
+
+- Read and set the workspace document retention period. Check a document's
+  retention status, keep it permanently, list hidden documents and restore
+  them before erasure.
+- Manage the personal email preferences `PlanLimitNear` and `PlanLimitReached`.
+- Pass the original resource origin to `oauth.refresh()` with the optional
+  `resource` keyword.
+
 ## [2.8.0] - 2026-12-17
 
 ### Added

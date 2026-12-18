@@ -98,8 +98,11 @@ class UserResource(BaseResource):
              "DocumentProcessingFailed": true,
              "TemplateProcessingFailed": true, "SignerWhatsappFailed": true,
              "ContractRenewalNotice": true, "ContractExpiring": true,
-             "ContractExpired": true, "ContractRenewed": true}
+             "ContractExpired": true, "ContractRenewed": true,
+             "PlanLimitNear": true, "PlanLimitReached": true}
 
+        PlanLimitNear and PlanLimitReached control monthly emails to Free
+        workspace owners approaching or reaching their document limit.
         Request body: none. Third-party OAuth applications receive ``403``
         regardless of scope; these preferences are personal user settings.
         """
@@ -117,10 +120,10 @@ class UserResource(BaseResource):
     ) -> dict[NotificationPreferenceCode, bool]:
         """``PUT /users/self/notification-preferences`` — merge a partial map.
 
-        Send one or more of the thirteen keys documented by
+        Send one or more of the keys documented by
         :meth:`notification_preferences`; values must be booleans. Omitted keys
         keep their values. The request is the supplied partial map; the
-        response is the complete thirteen-key map shown by
+        response is the complete map shown by
         :meth:`notification_preferences`.
 
         Example response (``data`` envelope unwrapped)::
@@ -131,7 +134,8 @@ class UserResource(BaseResource):
              "DocumentProcessingFailed": true,
              "TemplateProcessingFailed": true, "SignerWhatsappFailed": true,
              "ContractRenewalNotice": true, "ContractExpiring": false,
-             "ContractExpired": true, "ContractRenewed": true}
+             "ContractExpired": true, "ContractRenewed": true,
+             "PlanLimitNear": true, "PlanLimitReached": true}
 
         Example JSON request: ``{"ContractExpiring": false}``.
         Third-party OAuth applications receive ``403`` regardless of scope;

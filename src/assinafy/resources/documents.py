@@ -335,12 +335,16 @@ class DocumentResource(BaseResource):
         at most 50) pagination keys. Returns ``{"data": [...], "meta": {...}}``
         with ``meta`` built from the ``x-pagination-*`` response headers.
 
+        With ``{"expand": "awaiting_certification"}``, each row includes a
+        boolean. True means everyone has signed but certification has yet to
+        start. The status stays ``pending_signature`` until ``certificating``.
+
         Example response (``data`` envelope unwrapped)::
 
             {"data": [
                 {"id": "document-id", "account_id": "account-id",
                  "template_id": null, "name": "Renamed via SDK.pdf",
-                 "status": "metadata_ready",
+                 "status": "metadata_ready", "awaiting_certification": false,
                  "artifacts": {"original": "https://.../download/original",
                                "thumbnail": "https://.../thumbnail"},
                  "is_closed": false,
@@ -651,6 +655,70 @@ class DocumentResource(BaseResource):
             lambda: self._http.put(f"documents/{doc_id}/watchers", json={"watcher_ids": ids}),
         )
 
+    def retention(self, document_id: str) -> dict[str, Any]:
+        """``GET /documents/{document_id}/retention`` — read an announced hiding date.
+
+        No body. Requires an owner on an eligible plan. OAuth apps receive 403.
+        Response: ``{"deletes_on": "2027-01-08", "kept": false}``. The date is
+        null until owners are notified. Erasure follows hiding by 30 days.
+        """
+        doc_id = self._path_id(document_id, "Document ID")
+        return self._call_dict(
+            "Failed to fetch document retention",
+            lambda: self._http.get(f"documents/{doc_id}/retention"),
+        )
+
+    def keep(self, document_id: str) -> dict[str, Any]:
+        """``PUT /documents/{document_id}/retention/keep`` — exempt a document permanently.
+
+        No body. Cancels an announced hiding. Repeating the call has no effect.
+        Requires an owner on an eligible plan. OAuth applications receive 403.
+        Response: ``{"deletes_on": null, "kept": true}``.
+        """
+        doc_id = self._path_id(document_id, "Document ID")
+        return self._call_dict(
+            "Failed to keep document", lambda: self._http.put(f"documents/{doc_id}/retention/keep")
+        )
+
+    def list_hidden(
+        self, params: dict[str, Any] | None = None, account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``GET /accounts/{account_id}/document-retention/hidden`` — list restorable documents.
+
+        Owners on any plan, including after disabling retention. OAuth apps
+        receive 403. No body. Query ``page=1&per-page=20`` (SDK alias ``per_page``).
+        Up to 100 per page, most recently hidden first. Name can be null::
+
+            {"data": [{"id": "doc", "name": "Agreement.pdf",
+                       "hidden_on": "2027-01-08", "erases_on": "2027-02-07"}],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
+        """
+        acc_id = self._account_id(account_id)
+        query = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
+        if query.keys() - {"page", "per-page"}:
+            raise ValidationError("Unknown hidden document query fields")
+        for key, value in query.items():
+            if type(value) is not int or value < 1:
+                raise ValidationError(f"{key} must be a positive integer")
+        return self._call_list(
+            "Failed to list hidden documents",
+            lambda: self._http.get(f"accounts/{acc_id}/document-retention/hidden", params=query),
+        )
+
+    def restore_hidden(self, document_id: str, account_id: str | None = None) -> dict[str, Any]:
+        """``PUT /accounts/{account_id}/document-retention/hidden/{document_id}/restore``.
+
+        No body. Owners on any plan can restore a hidden document to its team
+        and permanently exempt it from retention. OAuth apps receive 403.
+        Response after restoration: ``{"deletes_on": null, "kept": true}``.
+        A visible document keeps its current state. Member-deleted documents
+        return 404. Once erasure starts the API returns 410.
+        """
+        acc_id = self._account_id(account_id)
+        doc_id = self._path_id(document_id, "Document ID")
+        path = f"accounts/{acc_id}/document-retention/hidden/{doc_id}/restore"
+        return self._call_dict("Failed to restore hidden document", lambda: self._http.put(path))
+
     def delete(self, document_id: str, *, unassigned_only: bool | None = None) -> None:
         """``DELETE /documents/{document_id}`` — delete a document.
 
@@ -880,8 +948,10 @@ class DocumentResource(BaseResource):
              "completed_at": "2026-06-03T03:54:16Z",
              "certificated_at": "2026-06-03T03:54:17Z",
              "verified_at": "2026-06-03T03:55:00Z", "is_valid": true,
-             "message": ""}
+             "message": "", "erased_at": null}
 
+        After retention erases a document, its hash and dates remain verifiable.
+        ``erased_at`` records when erasure occurred.
         ``certificated_at`` is null when no certification event is recorded.
         ``completed_at`` is when the last signature was made; ``verified_at``
         is the time of this request, not of signing or certification.

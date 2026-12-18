@@ -27,6 +27,7 @@ shapes are documented once and referenced by the methods that return them.
   - [6. Track progress](#6-track-progress)
   - [7. Download the signed document](#7-download-the-signed-document)
   - [Starting from a template instead](#starting-from-a-template-instead)
+- [Document retention](#document-retention)
 - [Envelopes and embedded signing](#envelopes-and-embedded-signing)
 - [Scheduled sends and document follow-up](#scheduled-sends-and-document-follow-up)
 - [Contract lifecycle management (CLM)](#contract-lifecycle-management-clm)
@@ -710,6 +711,56 @@ from `template["pages"][i]["fields"]`, and send its `field_id` in `editor_fields
 For example, add `"editor_fields": [{"field_id": editor_field_id, "value": "Agreed terms"}]`
 to options once the application has collected that field's value.
 
+## Document retention
+
+Workspace owners can list and restore hidden documents on any plan. Reading
+or changing the period, inspecting a document and keeping it require Pro,
+Enterprise or an eligible enterprise contract. OAuth applications receive 403.
+
+```python
+setting = client.accounts.document_retention()  # {"period": "P12M"} or {"period": None}
+state = client.documents.retention(document_id)  # {"deletes_on": "2027-01-08", "kept": False}
+page = client.documents.list_hidden({"page": 1, "per_page": 20})
+```
+
+`deletes_on` is the announced hiding date or `None`. Call
+`client.documents.keep(document_id)` to cancel the notice and exempt the
+document permanently. It returns `{"deletes_on": None, "kept": True}`.
+
+Hidden documents appear only in `list_hidden()`, newest first. The default
+page size is 20 and the maximum is 100. Use `meta.last_page` to continue.
+
+```json
+{
+  "data": [
+    {"id": "doc", "name": "Agreement.pdf", "hidden_on": "2027-01-08", "erases_on": "2027-02-07"}
+  ],
+  "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}
+}
+```
+
+After choosing a row, call `client.documents.restore_hidden(row["id"])`.
+Restoration returns the file to its team and keeps it permanently. The response
+has the same shape as `keep()`. A visible document stays unchanged. A manual
+deletion returns 404. Once erasure starts, restoration returns 410.
+
+**Changing the period affects existing finished documents.** The default is
+off. `client.accounts.update_document_retention("P12M")` sends and returns
+`{"period": "P12M"}`. Use `P3M`, `P6M`, `P12M`, `P24M` or `P60M` for the number
+of calendar months after signing, rejection, cancellation or expiry.
+Passing `None` sends `{"period": null}`. Changing or disabling the period
+withdraws pending notices. Already hidden documents still need restoration.
+
+- Active owners receive seven days' notice before hiding. Drafts, unfinished
+  signatures, identity reviews, pending or failed certification, open envelopes,
+  tracked contracts and related instruments are excluded.
+- When a fully signed file is hidden, email invitees receive a link to save
+  their copy. Erasure follows 30 days later. If plan eligibility lapses,
+  erasure pauses and overdue files can be erased as soon as eligibility returns.
+- After erasure, `documents.verify(signature_hash)` can still confirm authenticity
+  and reports `erased_at`. The signer summary has an empty name and no certified
+  copy. Store any required signed artifacts before erasure.
+
 ## Envelopes and embedded signing
 
 An envelope groups up to 20 processed, unassigned documents for up to 20 existing
@@ -727,6 +778,8 @@ payload = {
     ],
 }
 estimate = client.envelopes.estimate_cost(payload)
+if not estimate["has_sufficient_resources"]:
+    raise RuntimeError("Insufficient balance to send the envelope")
 payload["max_total_credits"] = estimate["total_credits"]
 envelope = client.envelopes.create(payload, idempotency_key="example-order-001")
 client.envelopes.get(envelope["id"])
@@ -747,7 +800,9 @@ on a document; certificate signers are alone on each virtual document. Envelopes
 have no signing steps. Limits are 2000 fields and 100 copy receivers in total.
 The server checks membership, state and contact availability. Creation, estimation
 and adding documents need the Envelopes plan feature. A successful creation does
-not guarantee invitation delivery; inspect assignment `notification_history`.
+not guarantee invitation delivery. Inspect assignment `notification_history`.
+Even after a successful estimate, creation can return 429 `FreePlanEmailLimit`.
+Wait for `ApiError.retry_after` seconds before sending more invitations.
 
 `envelopes.move_to_team(id, team_id)` files the envelope and its documents under a team
 (`None` for no team).
@@ -1164,6 +1219,10 @@ user's own role, or an area OAuth tokens can never reach.
 
 ### 5. Refresh and disconnect
 
+By default `oauth.refresh(stored_refresh_token)` omits the resource indicator.
+To repeat it, pass `resource=transaction["resource"]` from the original grant.
+Changing the origin returns `invalid_target`.
+
 Access tokens last **1 hour**. With `offline_access` you renew them without the
 user. A refresh token is valid for **30 days**, and every refresh returns a new
 one valid for another 30 days: the connection only expires if your app goes 30
@@ -1259,6 +1318,7 @@ derived = service.exchange_token(
 )
 ```
 
+The server issues only access tokens, so the SDK omits `requested_token_type`.
 The form body contains `grant_type`, `client_id`, `client_secret`, `subject_token`,
 `subject_token_type`, `resource` and optional `scope`. The resource is the API's
 HTTPS origin without `/v1`; requested scopes must be a subset of the subject's
@@ -1360,7 +1420,10 @@ preferences = client.users.update_notification_preferences({
 ```
 
 `update_notification_preferences` merges a partial map; omitted keys keep their
-values, and the response is always the complete thirteen-key map.
+values. The response includes all 15 email preferences. On the Free plan,
+`PlanLimitNear` and `PlanLimitReached` control the owner's monthly emails
+when the workspace approaches or reaches its document allowance. Each owner
+sets these individually. Push preferences and workspace policies exclude both.
 `push_preferences()` and `update_push_preferences({"SignerSigned": True})` use
 a separate eight-key map: SignerViewed, SignerSigned, DocumentCompleted,
 SignerDeclined, DocumentAboutToExpire, DocumentExpired,
@@ -1410,6 +1473,11 @@ out for signature or awaiting identity review to `rejected_by_user`, notifying i
 signers, and keeps it; `409` `DocumentClosed` once everyone signed and `409`
 `EnvelopeOpen` for a document of an open envelope. Deletion is only permitted
 while the document is in a deletable status, and cancels an open one first.
+
+`client.documents.search({"expand": "awaiting_certification"})` adds a boolean
+to each result. When true, everyone has signed and the document is still
+`pending_signature` until certification begins. Wait for `document_ready`
+before downloading the certified copy.
 
 Document reads accept `expand="envelope"` or `expand="envelope_id"` (or a list
 of both); rename accepts `expand="assignment"`, `expand="pages"`, or both.
@@ -1627,6 +1695,10 @@ surface as ApiError without being followed.
 `list(..., params={"envelope_id": envelope_id})` and
 `search(..., envelope_id=envelope_id)` filter a signer's documents by envelope;
 the workspace variants accept the same filter.
+
+Only the signer-code list includes `is_readable`. When false, direct the signer
+to the document's own invitation before requesting its data, pages or files.
+A pending identity review can already allow reading. Check approval separately.
 
 `current(..., expand="envelope")` and `assignments.get_for_signer(code,
 expand="envelope", document_id=other_document_id)` expose envelope navigation.

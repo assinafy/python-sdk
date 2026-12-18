@@ -104,6 +104,10 @@ class SignerDocumentResource(BaseResource):
         envelope code, only that envelope's). Their assignments omit
         ``signing_urls``, carry only this signer's ``items`` and null the
         contact fields of other signers and copy receivers.
+        Signer-code rows include ``is_readable``. When false, open the document
+        from its own invitation to complete its checks before reading files or
+        pages. True can include an identity check awaiting review. It does not
+        establish approval or override signing order or closure.
         HTTP 400 carries code ``EmailVerificationRequired``,
         ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
         while verification is not done, and ``SignerDataUnconfirmed`` or
@@ -120,7 +124,7 @@ class SignerDocumentResource(BaseResource):
 
             {"data": [{"resource": "document", "id": "document-id", "account_id": "account-id",
              "template_id": null, "team_id": null, "name": "contract.pdf",
-             "status": "metadata_ready",
+             "status": "pending_signature", "is_readable": true,
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],

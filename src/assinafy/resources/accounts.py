@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..errors import ValidationError
-from ..types import NOTIFICATION_POLICY_CODES
+from ..types import DOCUMENT_RETENTION_PERIODS, NOTIFICATION_POLICY_CODES, DocumentRetentionPeriod
 from ..utils import (
     clean_params,
     load_file_source,
@@ -154,6 +154,44 @@ class AccountResource(BaseResource):
         acc_id = self._account_id(account_id)
         return self._call_dict(
             "Failed to fetch account usage", lambda: self._http.get(f"accounts/{acc_id}/usage")
+        )
+
+    def document_retention(self, account_id: str | None = None) -> dict[str, Any]:
+        """``GET /accounts/{account_id}/document-retention`` — read the retention period.
+
+        No body. Returns ``{"period": "P12M"}`` or ``{"period": null}`` when disabled.
+        Requires an owner and an eligible plan. OAuth applications receive 403.
+        """
+        acc_id = self._account_id(account_id)
+        return self._call_dict(
+            "Failed to fetch document retention",
+            lambda: self._http.get(f"accounts/{acc_id}/document-retention"),
+        )
+
+    def update_document_retention(
+        self, period: DocumentRetentionPeriod | None, account_id: str | None = None
+    ) -> dict[str, Any]:
+        """``PUT /accounts/{account_id}/document-retention`` — set the retention period.
+
+        Owners with an eligible plan only. OAuth applications receive 403.
+        Request and response are both ``{"period": "P12M"}``. Use P3M, P6M, P12M,
+        P24M or P60M. Pass None to send ``{"period": null}`` and disable retention.
+
+        Applies retroactively to eligible finished documents. Owners receive
+        seven days' notice before hiding. Erasure follows 30 days after hiding.
+        A change withdraws pending notices. Disabling retention does not save
+        already hidden documents. Restore those individually before erasure.
+        """
+        if period is not None and (
+            not isinstance(period, str) or period not in DOCUMENT_RETENTION_PERIODS
+        ):
+            raise ValidationError("Invalid document retention period")
+        acc_id = self._account_id(account_id)
+        return self._call_dict(
+            "Failed to update document retention",
+            lambda: self._http.put(
+                f"accounts/{acc_id}/document-retention", json={"period": period}
+            ),
         )
 
     def notification_policy(self, account_id: str | None = None) -> dict[str, Any]:

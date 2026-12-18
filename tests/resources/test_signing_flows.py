@@ -475,3 +475,49 @@ def test_scroll_flags_require_booleans(client: AssinafyClient, value: Any) -> No
         client.assignments.sign("doc", "a", [], "code", scrolled_to_end=value)
     with pytest.raises(ValidationError, match="scrolled_to_end"):
         client.signer_documents.sign_multiple(["doc"], "code", scrolled_to_end=value)
+
+
+@pytest.mark.parametrize(
+    ("verification", "notification"),
+    [
+        ("Email", "Email"),
+        ("Whatsapp", "Whatsapp"),
+        ("DigitalCertificate", "Email"),
+        ("DigitalCertificate", "Whatsapp"),
+        ("IdDocumentFaceMatchBasic", "Email"),
+        ("IdDocumentFaceMatchBasic", "Whatsapp"),
+    ],
+)
+def test_estimate_and_invitation_use_same_signing_methods(
+    client: AssinafyClient, verification: str, notification: str
+) -> None:
+    signer = {
+        "id": "contact",
+        "verification_method": verification,
+        "notification_methods": [notification],
+    }
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        data = {"total_credits": 1} if request.url.path.endswith("/estimate-cost") else {"id": "a"}
+        return httpx.Response(200, json={"status": 200, "data": data})
+
+    client._http._transport = httpx.MockTransport(handler)
+    body = {"method": "virtual", "signers": [signer]}
+    estimate = client.assignments.estimate_cost("doc", body)
+    invitation = {**body, "max_total_credits": estimate["total_credits"]}
+    assert client.assignments.create("doc", invitation)["id"] == "a"
+    assert [json.loads(r.content) for r in requests] == [body, invitation]
+
+
+def test_signer_list_preserves_document_readability(client: AssinafyClient) -> None:
+    rows = [{"id": "first", "is_readable": False}, {"id": "second", "is_readable": True}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "X-Api-Key" not in request.headers
+        assert request.url.params["signer-access-code"] == "code"
+        return httpx.Response(200, json={"status": 200, "data": rows})
+
+    client._http._transport = httpx.MockTransport(handler)
+    assert client.signer_documents.list("signer", "code")["data"] == rows

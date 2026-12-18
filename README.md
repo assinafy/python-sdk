@@ -110,6 +110,8 @@ if status["status"] == "certificated":
     pdf = client.documents.download(document["id"], "certificated")
 ```
 
+Em `client.documents.search({"expand": "awaiting_certification"})`, o valor `True` indica que todos já assinaram e a certificação ainda não começou. O status continua `pending_signature`. Em `signer_documents.list()`, `is_readable` indica se a sessão permite a leitura. Uma análise de identidade em andamento pode permitir leitura antes da aprovação.
+
 ### Campos de preenchimento
 
 Para `method="collect"`, crie as definições antes do envio e posicione os campos nas páginas em `entries`. Veja o [exemplo de posicionamento](README.en.md#4-request-the-signatures).
@@ -124,6 +126,22 @@ client.fields.update(plan["id"], {"display": None})  # menu
 ```
 
 Em `assignments.sign()`, cada item inclui `itemId`, `fieldId` e `pageId`. Envie em `value` a opção exata oferecida no item, um booleano para `checkbox` ou um número para `number`. Um item opcional aceita `None` ou a omissão de `value`. O signatário precisa das imagens `signature` e `initial` antes de assinar, mesmo sem campo de rubrica.
+
+## Retenção de documentos
+
+O proprietário pode consultar os documentos ocultos em qualquer plano e restaurá-los antes do início da exclusão definitiva. Aplicativos OAuth não têm acesso a essas operações.
+
+```python
+page = client.documents.list_hidden({"page": 1, "per_page": 20})
+for item in page["data"]:
+    if item["id"] == document_id_to_restore:
+        restored = client.documents.restore_hidden(item["id"])
+        break
+```
+
+Nos planos elegíveis, consulte `client.accounts.document_retention()` e `client.documents.retention(document_id)`. Para preservar um documento de forma permanente, use `client.documents.keep(document_id)`. A restauração também o protege de futuras exclusões por retenção.
+
+**A política vale também para documentos já finalizados.** `client.accounts.update_document_retention("P12M")` define 12 meses. Os períodos aceitos são `P3M`, `P6M`, `P12M`, `P24M` e `P60M`. Os proprietários recebem aviso sete dias antes da ocultação. A exclusão definitiva ocorre 30 dias depois. Passar `None` desativa a política, mas os documentos já ocultos ainda precisam ser restaurados. Consulte [prazos e exceções](README.en.md#document-retention).
 
 ## Templates e contratos
 
@@ -140,7 +158,7 @@ document = client.documents.wait_until_ready(document["id"])
 
 Para mover um template, use `client.templates.move_to_team(template_id, team_id)` (OAuth `templates:write`). Os documentos futuros herdam a equipe. Os anteriores mantêm sua visibilidade. Em templates e envelopes, cada signatário pode receber uma capacidade com `sign_as`.
 
-Use `idempotency_key=` para recuperar uma criação de template após resposta perdida. Templates criam assignments de forma assíncrona: aguarde `assignment_created` antes de acessá-los; `wait_until_ready()` espera apenas a renderização.
+Use `idempotency_key=` para recuperar a criação de um documento a partir de template após resposta perdida. Templates criam assignments de forma assíncrona: aguarde `assignment_created` antes de acessá-los; `wait_until_ready()` espera apenas a renderização.
 
 `client.contracts` lista, lê e atualiza termos, relaciona instrumentos, renova e encerra contratos. Escritas aceitam `updated_at` para impedir a sobrescrita de uma versão mais recente.
 
@@ -152,6 +170,8 @@ Como alternativa aos assignments individuais, envie até 20 documentos processad
 payload = {"name": "Contrato e anexos", "signers": [{"id": signer["id"]}],
            "documents": [{"id": unassigned_document_id, "signer_ids": [signer["id"]]}]}
 cost = client.envelopes.estimate_cost(payload)
+if not cost["has_sufficient_resources"]:
+    raise RuntimeError("Saldo insuficiente para enviar o envelope")
 payload["max_total_credits"] = cost["total_credits"]
 envelope = client.envelopes.create(payload, idempotency_key="pedido-exemplo-001")
 ```
@@ -201,7 +221,7 @@ with AssinafyClient(token=tokens["access_token"]) as connected:
     page = connected.documents.list(account_id=workspace["id"])
 ```
 
-PKCE S256, `state` e `iss` são obrigatórios. O código expira rapidamente e é de uso único. Cada refresh token também é de uso único; substitua-o atomicamente pelo novo valor retornado:
+PKCE S256, `state` e `iss` são obrigatórios. O código expira rapidamente e é de uso único. Na renovação, omita `resource` ou repita a origem HTTPS usada na autorização. Cada refresh token também é de uso único; substitua-o atomicamente pelo novo valor retornado:
 
 ```python
 # Sob bloqueio exclusivo da conexão, leia o token atual e salve o novo par.
@@ -232,6 +252,8 @@ Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar
 O upload e a criação a partir de um template sem equipe aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
 
 Em `users.me()`, consulte `user.is_mfa_enabled` e a política `require_mfa` de cada workspace em `accounts`. Um proprietário com autenticação em dois fatores ativa pode exigi-la com `accounts.update({"require_mfa": True})`. A política se aplica ao painel e aos aplicativos da Assinafy. Use `accounts.upload_logo_details({"file_path": "logo.png"})` para obter `mime_type`, `version` e `updated_at` no envio da imagem.
+
+Use `client.users.update_notification_preferences({"PlanLimitNear": True, "PlanLimitReached": True})` para receber os avisos mensais de consumo do plano gratuito. Esses avisos são pessoais e exclusivos de e-mail.
 
 Se a API retornar `429 FreePlanEmailLimit`, aguarde o prazo de `retry_after` antes de enviar novos convites.
 

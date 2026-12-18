@@ -195,13 +195,19 @@ class TestDocumentResource:
             resource.rename("doc-1", "x" * 256)
 
     def test_search_hits_lightweight_endpoint_with_aliased_params(self) -> None:
-        http = MockHttp()
-        resource = DocumentResource(http, "acc")
-
-        resource.search({"search": "nda", "per_page": 5})
-
-        assert http.last_url == "accounts/acc/documents/search"
-        assert http.last_kwargs["params"] == {"search": "nda", "per-page": 5}
+        seen: list[httpx.Request] = []
+        row = {"id": "doc", "status": "pending_signature", "awaiting_certification": True}
+        with recording_client([row], seen) as client:
+            result = client.documents.search(
+                {"search": "nda", "per_page": 5, "expand": "awaiting_certification"}
+            )
+        assert result["data"] == [row]
+        assert seen[0].url.path == "/v1/accounts/acc/documents/search"
+        assert dict(seen[0].url.params) == {
+            "search": "nda",
+            "per-page": "5",
+            "expand": "awaiting_certification",
+        }
 
     def test_statuses_hits_global_endpoint(self) -> None:
         http = MockHttp()

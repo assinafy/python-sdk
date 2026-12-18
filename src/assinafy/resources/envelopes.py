@@ -267,7 +267,9 @@ class EnvelopeResource(BaseResource):
         Optional Idempotency-Key header identifies one creation permanently in
         this workspace; reuse returns the first envelope regardless of body.
         409 IdempotencyKeyInUse means creation is in progress; CreditCeilingExceeded
-        means the total exceeds the ceiling. The SDK never retries automatically.
+        means the total exceeds the ceiling. A 429 FreePlanEmailLimit means the
+        invitations exceed the remaining daily allowance. Wait for the number of
+        seconds in ``ApiError.retry_after``. The SDK never retries automatically.
         """
         path = self._collection_path(account_id)
         body = build_envelope_payload(payload)

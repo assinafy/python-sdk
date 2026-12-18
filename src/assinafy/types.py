@@ -24,6 +24,9 @@ DocumentStatus = Literal[
     "failed",
 ]
 
+DocumentRetentionPeriod = Literal["P3M", "P6M", "P12M", "P24M", "P60M"]
+DOCUMENT_RETENTION_PERIODS = frozenset(get_args(DocumentRetentionPeriod))
+
 DocumentArtifactName = Literal["original", "certificated", "certificate-page", "pades", "bundle"]
 DOCUMENT_ARTIFACT_NAMES = frozenset(get_args(DocumentArtifactName))
 
@@ -140,7 +143,7 @@ SignerCapacity = Literal[
 ]
 SIGNER_CAPACITIES = frozenset(get_args(SignerCapacity))
 
-NotificationPreferenceCode = Literal[
+_WorkspaceEmailEvent = Literal[
     "ContractRenewalNotice",
     "ContractExpiring",
     "ContractExpired",
@@ -155,6 +158,7 @@ NotificationPreferenceCode = Literal[
     "TemplateProcessingFailed",
     "SignerWhatsappFailed",
 ]
+NotificationPreferenceCode = Literal[_WorkspaceEmailEvent, "PlanLimitNear", "PlanLimitReached"]
 NOTIFICATION_PREFERENCE_CODES = frozenset(get_args(NotificationPreferenceCode))
 
 PushPreferenceCode = Literal[
@@ -169,8 +173,8 @@ PushPreferenceCode = Literal[
 ]
 PUSH_PREFERENCE_CODES = frozenset(get_args(PushPreferenceCode))
 
-NotificationPolicyCode = Literal[NotificationPreferenceCode, PushPreferenceCode]
-NOTIFICATION_POLICY_CODES = NOTIFICATION_PREFERENCE_CODES | PUSH_PREFERENCE_CODES
+NotificationPolicyCode = Literal[_WorkspaceEmailEvent, PushPreferenceCode]
+NOTIFICATION_POLICY_CODES = frozenset(get_args(NotificationPolicyCode))
 
 
 class Logger(Protocol):

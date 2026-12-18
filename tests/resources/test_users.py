@@ -24,6 +24,8 @@ PREFERENCES = {
     "ContractExpiring": True,
     "ContractExpired": True,
     "ContractRenewed": True,
+    "PlanLimitNear": True,
+    "PlanLimitReached": True,
 }
 
 
@@ -117,9 +119,9 @@ class TestUserResource:
 
     @pytest.mark.parametrize(
         "code",
-        ["ContractRenewalNotice", "ContractExpiring", "ContractExpired", "ContractRenewed"],
+        list(PREFERENCES),
     )
-    def test_contract_notification_preferences_are_sent_and_returned(
+    def test_notification_preferences_are_sent_and_returned(
         self, code: NotificationPreferenceCode
     ) -> None:
         requests: list[httpx.Request] = []
@@ -156,7 +158,10 @@ def test_push_preferences_are_separate_and_preserve_unknown_response_keys() -> N
     assert json.loads(requests[1].content) == {"SignerViewed": False}
 
 
-@pytest.mark.parametrize("preferences", [[], {}, {"DocumentCancelled": False}, {"SignerViewed": 1}])
+@pytest.mark.parametrize(
+    "preferences",
+    [[], {}, {"DocumentCancelled": False}, {"PlanLimitNear": False}, {"SignerViewed": 1}],
+)
 def test_push_preference_input_validation(preferences: Any) -> None:
     resource, client = _resource(httpx.MockTransport(lambda r: pytest.fail("unexpected I/O")))
     with client, pytest.raises(ValidationError):

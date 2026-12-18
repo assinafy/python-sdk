@@ -333,6 +333,15 @@ class TestTokenEndpoints:
             "client_secret": "client-secret",
         }
 
+    def test_refresh_can_repeat_the_original_resource(self) -> None:
+        oauth, seen = self._recording_oauth()
+        origin = "https://api.example.test"
+        oauth.refresh("current-refresh-token", resource=origin)
+        assert parse_qs(seen[0].content.decode())["resource"] == [origin]
+        with pytest.raises(ValidationError, match="Resource"):
+            oauth.refresh("current-refresh-token", resource=origin + "/v1")
+        assert len(seen) == 1
+
     def test_revoke_posts_the_documented_form_body_and_returns_none(self) -> None:
         oauth, seen = self._recording_oauth()
 

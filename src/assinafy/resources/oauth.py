@@ -394,7 +394,7 @@ class OAuthResource(BaseResource):
             }
         )
 
-    def refresh(self, refresh_token: str) -> dict[str, Any]:
+    def refresh(self, refresh_token: str, *, resource: str | None = None) -> dict[str, Any]:
         """``POST /oauth/token`` with ``grant_type=refresh_token`` — renew without the user.
 
         Access tokens last **1 hour**. A refresh token is valid for **30 days**,
@@ -416,8 +416,13 @@ class OAuthResource(BaseResource):
 
             grant_type=refresh_token
             refresh_token=<current-refresh-token>
+            resource=https://api.assinafy.com.br
             client_id=<client-id>
             client_secret=<client-secret>
+
+        Omit ``resource`` (the default) or repeat the HTTPS origin from
+        authorization. A different resource returns ``invalid_target``.
+        Public clients omit ``client_secret``.
 
         Example response (flat JSON, no ``data`` envelope)::
 
@@ -427,13 +432,16 @@ class OAuthResource(BaseResource):
              "refresh_token": "<new-refresh-token>"}
 
         Raises:
-            ValidationError: On an empty refresh token.
+            ValidationError: On an empty refresh token or invalid resource origin.
             ApiError: ``invalid_grant`` when the token was already used, has
                 expired, lost ``offline_access``, or the user reconnected with
                 different permissions — reconnect rather than retry.
         """
         self._require_id(refresh_token, "Refresh token")
-        return self._token({"grant_type": "refresh_token", "refresh_token": refresh_token})
+        body = {"grant_type": "refresh_token", "refresh_token": refresh_token}
+        if resource is not None:
+            body["resource"] = _https_origin(resource, "Resource")
+        return self._token(body)
 
     def exchange_token(
         self,
@@ -463,7 +471,8 @@ class OAuthResource(BaseResource):
             client_secret=<internal-service-client-secret>
 
         ``scope`` is omitted when ``scopes`` is ``None``. The destination
-        ``resource`` defaults to the configured API origin.
+        ``resource`` defaults to the configured API origin. The SDK omits
+        ``requested_token_type`` because the server issues only access tokens.
 
         Example response (flat JSON)::
 

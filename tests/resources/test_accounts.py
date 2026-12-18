@@ -285,6 +285,7 @@ def test_embed_origin_preserves_valid_values_for_server_normalization(origin: st
         {"owners_receive_all": 1},
         {"events": []},
         {"events": {"unknown": True}},
+        {"events": {"PlanLimitReached": False}},
         {"events": {"SignerViewed": 1}},
     ],
 )

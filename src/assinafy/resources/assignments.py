@@ -783,8 +783,9 @@ class AssignmentResource(BaseResource):
              "certified_copy": {"available": true, "notification_method": "Email",
                                 "resends_left": null}}
 
-        Other signer operations then return HTTP 410; certified-copy requests
-        still work. An open-code response includes these status/copy keys too,
+        Other signer operations then return HTTP 410. Check ``certified_copy.available``
+        before requesting a copy. After retention erasure the name is empty and
+        no copy is available. An open-code response includes these status/copy keys too,
         as ``"is_signer_access_closed": false`` and ``"certified_copy":
         {"available": false, "notification_method": null, "resends_left": null}``.
         The unwrapped document includes ``current_signer`` with their
