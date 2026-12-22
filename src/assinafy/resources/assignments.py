@@ -6,14 +6,16 @@ from collections import Counter
 from typing import Any
 
 from ..errors import ValidationError
-from ..types import ASSIGNMENT_METHODS, SignerReference
+from ..types import ASSIGNMENT_METHODS, NOTIFICATION_METHODS, SignerReference
 from ..utils import (
     QUERY_PARAM_ALIASES,
+    build_transfer_payload,
     clean_params,
     normalize_expand,
     validate_credit_ceiling,
     validate_decline_reason,
     validate_expiration,
+    validate_optional_bool,
     validate_reminder,
     validate_signer_capacity,
     validate_signer_methods,
@@ -31,22 +33,20 @@ _SIGNER_REFERENCE_FIELDS = frozenset(
         "sign_as",
     }
 )
-_ASSIGNMENT_FIELDS = frozenset(
+_ESTIMATE_FIELDS = frozenset(
+    {"method", "signers", "signer_ids", "entries", "allow_handoff", "approvers"}
+)
+_ASSIGNMENT_FIELDS = _ESTIMATE_FIELDS | frozenset(
     {
-        "method",
-        "signers",
-        "signer_ids",
         "message",
         "expires_at",
         "copy_receiver_ids",
         "copy_receivers",
         "reminder",
         "require_scroll_to_end",
-        "entries",
         "max_total_credits",
     }
 )
-_ESTIMATE_FIELDS = frozenset({"method", "signers", "signer_ids", "entries"})
 
 
 def build_assignment_payload(
@@ -61,7 +61,7 @@ def build_assignment_payload(
     legacy ``copy_receivers`` key as a synonym for ``copy_receiver_ids`` (the
     published request field, which is what is sent). Drops ``None`` values from
     the optional fields (``message``, ``expires_at``, ``copy_receiver_ids``,
-    ``reminder``, ``entries``) so the request body matches the API docs exactly.
+    ``reminder``, ``entries``, ``approvers``, ``allow_handoff``).
 
     ``allow_signers_without_id`` is for ``estimate-cost`` callers that supply
     signer descriptors without IDs. ``virtual`` needs at least one signer;
@@ -106,9 +106,8 @@ def build_assignment_payload(
     ):
         raise ValidationError("copy_receiver_ids must be a list of signer IDs")
     validate_reminder(payload.get("reminder"))
-    require_scroll = payload.get("require_scroll_to_end")
-    if require_scroll is not None and not isinstance(require_scroll, bool):
-        raise ValidationError("require_scroll_to_end must be boolean")
+    for flag in ("require_scroll_to_end", "allow_handoff"):
+        validate_optional_bool(payload.get(flag), flag)
 
     if not signers and method == "virtual":
         raise ValidationError(
@@ -125,7 +124,8 @@ def build_assignment_payload(
             "expires_at": payload.get("expires_at"),
             "copy_receiver_ids": copy_receivers,
             "reminder": payload.get("reminder"),
-            "require_scroll_to_end": require_scroll,
+            "require_scroll_to_end": payload.get("require_scroll_to_end"),
+            "allow_handoff": payload.get("allow_handoff"),
             "entries": entries,
             "max_total_credits": payload.get("max_total_credits"),
         }
@@ -152,7 +152,31 @@ def build_assignment_payload(
                 raise ValidationError("collect assignments require at least one field")
             if not signer_ids <= field_signers:
                 raise ValidationError("Every listed collect signer must own a field")
+    if payload.get("approvers") is not None:
+        body["approvers"] = _normalise_approvers(payload["approvers"])
     return body
+
+
+def _normalise_approvers(approvers: Any) -> list[dict[str, Any]]:
+    if not isinstance(approvers, list):
+        raise ValidationError("approvers must be a list")
+    seen: set[str] = set()
+    for approver in approvers:
+        if not isinstance(approver, dict) or approver.keys() - {"id", "verification_method"}:
+            raise ValidationError("Approvers accept only id and verification_method")
+        contact = approver.get("id")
+        if not isinstance(contact, str) or not contact.strip():
+            raise ValidationError("Approver ID is required")
+        key = contact.strip().casefold()
+        if key in seen:
+            raise ValidationError("Approvers must be distinct contacts")
+        seen.add(key)
+        method = approver.get("verification_method")
+        if method is not None and (
+            not isinstance(method, str) or method not in NOTIFICATION_METHODS
+        ):
+            raise ValidationError("Approver verification_method must be Email or Whatsapp")
+    return [clean_params(approver) for approver in approvers]
 
 
 def _signing_settings(signer: dict[str, Any]) -> tuple[str, str, int | None, bool]:
@@ -467,8 +491,8 @@ class AssignmentResource(BaseResource):
 
         ``payload`` may contain ``method`` (``virtual``/``collect``),
         ``signers``, ``signer_ids`` (legacy alias), ``message``, ``expires_at``,
-        ``copy_receiver_ids``, ``reminder``, ``max_total_credits``, and
-        (collect-only) ``entries``. ``copy_receiver_ids`` lists the workspace
+        ``copy_receiver_ids``, ``reminder``, ``max_total_credits``, ``approvers``,
+        ``allow_handoff``, and (collect-only) ``entries``. ``copy_receiver_ids`` lists the workspace
         signers who receive a copy of the signed document; an empty or unknown
         ID answers ``400``. The legacy key ``copy_receivers`` is accepted and
         sent as ``copy_receiver_ids``; sending both is refused before the
@@ -497,6 +521,13 @@ class AssignmentResource(BaseResource):
         embedding. The contact is invited, charged and verified once, and
         signs once. For collect, put the matching ``sign_as`` on each of that
         contact's fields, with at least one field per capacity.
+
+        On paid plans, ``"approvers": [{"id": "reviewer", "verification_method": "Email"}]``
+        adds distinct contacts who must all approve before the first signing step.
+        Each uses Email (default) or Whatsapp. A rejection ends the document.
+        Approval does not replace a signature. Set ``allow_handoff`` to true to let
+        a verified Email or Whatsapp signer transfer once at the original channel
+        price (paid plans only, default false). See ``signers.workflow()``.
 
         Set ``require_scroll_to_end`` to true to require a scroll declaration
         before signing. False, null and omission leave the requirement off.
@@ -626,7 +657,7 @@ class AssignmentResource(BaseResource):
 
         Prices an assignment without creating it; OAuth applications need
         ``documents:write``. The published body accepts optional ``method``,
-        ``entries``, and signer
+        ``entries``, ``approvers`` and ``allow_handoff`` as on :meth:`create`, and signer
         pricing descriptors containing ``verification_method`` and
         ``notification_methods``, plus optional ``sign_as``, ``id``, ``step``
         and ``embedded``. Pass the same signer list as :meth:`create` to price
@@ -673,6 +704,57 @@ class AssignmentResource(BaseResource):
                 f"documents/{doc_id}/assignments/estimate-cost",
                 json=body,
             ),
+        )
+
+    def _replacement_path(self, document_id: str, signer_id: str) -> str:
+        doc_id = self._path_id(document_id, "Document ID")
+        sid = self._path_id(signer_id, "Signer ID")
+        return f"documents/{doc_id}/signers/{sid}/replacement"
+
+    def preview_replacement(self, document_id: str, signer_id: str) -> dict[str, Any]:
+        """``GET /documents/{document_id}/signers/{signer_id}/replacement`` — no body.
+
+        The sender receives the pending documents in order, the contact channels
+        needed for the invitation and its credit cost. The API leaves the
+        object's field names unspecified, so the SDK returns it unchanged.
+        HTTP 404 means no pending participant, 403 can indicate a plan restriction.
+        """
+        path = self._replacement_path(document_id, signer_id)
+        return self._call_dict("Failed to preview signer replacement", lambda: self._http.get(path))
+
+    def replace_signer(
+        self,
+        document_id: str,
+        signer_id: str,
+        *,
+        document_ids: builtins.list[str],
+        replacement_signer_id: str,
+        reason: str,
+        max_total_credits: int | float | str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /documents/{document_id}/signers/{signer_id}/replacement``.
+
+        The path identifies the outgoing signer. Pass the pending IDs in preview
+        order, a different workspace contact, a reason (1–255 characters) and
+        an optional spending ceiling. JSON request::
+
+            {"document_ids": ["doc", "annex"], "signer_id": "new-contact",
+             "reason": "Change of representative", "max_total_credits": 0}
+
+        Returns the unwrapped result (empty array mapped to ``{}``). Existing
+        fields and signatures are preserved. On 409, preview again and confirm
+        the new selection and cost before submitting another request.
+        """
+        path = self._replacement_path(document_id, signer_id)
+        body = build_transfer_payload(document_ids, reason)
+        body["signer_id"] = self._require_id(replacement_signer_id, "Replacement signer ID")
+        if replacement_signer_id.strip().casefold() == signer_id.strip().casefold():
+            raise ValidationError("Replacement signer must be a different contact")
+        validate_credit_ceiling(max_total_credits)
+        if max_total_credits is not None:
+            body["max_total_credits"] = max_total_credits
+        return self._call_dict_or_empty(
+            "Failed to replace signer", lambda: self._http.post(path, json=body)
         )
 
     def reset_expiration(
@@ -931,7 +1013,7 @@ class AssignmentResource(BaseResource):
     ) -> None:
         """``PUT /documents/{document_id}/assignments/{assignment_id}/reject``.
 
-        Records a signer's refusal to sign. ``decline_reason`` is required and
+        Records a signer's refusal or an approver's rejection. ``decline_reason`` is required and
         limited to 2000 characters.
 
         Example request body (JSON)::

@@ -11,21 +11,12 @@ from ..utils import (
     clean_params,
     idempotency_headers,
     validate_credit_ceiling,
+    validate_ids,
+    validate_optional_bool,
     validate_reminder,
 )
 from .assignments import build_assignment_payload
 from .base import BaseResource
-
-
-def _ids(value: Any, name: str) -> list[str]:
-    if (
-        not isinstance(value, list)
-        or not value
-        or any(not isinstance(item, str) or not item.strip() for item in value)
-        or len(value) != len(set(value))
-    ):
-        raise ValidationError(f"{name} must be a nonempty list of unique IDs")
-    return value
 
 
 def _editable(payload: Any, allowed: set[str]) -> dict[str, Any]:
@@ -58,7 +49,7 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
         raise ValidationError("Invalid envelope document fields")
     if not isinstance(payload.get("id"), str) or not payload["id"].strip():
         raise ValidationError("Envelope document id is required")
-    ids = _ids(payload.get("signer_ids"), "signer_ids")
+    ids = validate_ids(payload.get("signer_ids"), "signer_ids")
     if signers is not None and any(signer_id not in signers for signer_id in ids):
         raise ValidationError("Every document signer must belong to the envelope")
     # Each document follows the assignment rules for its signers and fields.
@@ -88,9 +79,19 @@ def _document(payload: Any, signers: dict[str, dict[str, Any]] | None = None) ->
 def build_envelope_payload(payload: Any) -> dict[str, Any]:
     """Validate the shared immediate and scheduled envelope creation body."""
     body = _editable(
-        payload, {"name", "message", "signers", "documents", "max_total_credits", "reminder"}
+        payload,
+        {
+            "name",
+            "message",
+            "signers",
+            "documents",
+            "max_total_credits",
+            "reminder",
+            "allow_handoff",
+        },
     )
     validate_reminder(body.get("reminder"))
+    validate_optional_bool(body.get("allow_handoff"), "allow_handoff")
     if "name" not in body:
         raise ValidationError("Envelope name is required")
     for name, items in (("signers", body.get("signers")), ("documents", body.get("documents"))):
@@ -122,7 +123,7 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
         if isinstance(document, dict) and "max_total_credits" in document:
             raise ValidationError("Set max_total_credits on the envelope, not its documents")
         body["documents"].append(_document(document, by_id))
-    _ids([document["id"] for document in body["documents"]], "document IDs")
+    validate_ids([document["id"] for document in body["documents"]], "document IDs")
     used = {signer_id for document in body["documents"] for signer_id in document["signer_ids"]}
     if used != by_id.keys():
         raise ValidationError("Every envelope signer must be on at least one document")
@@ -223,6 +224,9 @@ class EnvelopeResource(BaseResource):
 
         ``name`` takes 1–255 characters without ``<``; ``message`` is text or
         null; ``max_total_credits`` is a nonnegative number or numeric text.
+        On paid plans, ``allow_handoff=True`` lets a verified Email or Whatsapp
+        signer transfer all their remaining eligible documents once. One
+        invitation is charged at the original channel price. Default false.
         ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none): automatic
         e-mail reminders for the whole envelope, as on an assignment; it needs
         a plan with automatic reminders (``403`` ``PlanRestricted`` otherwise,
@@ -238,7 +242,7 @@ class EnvelopeResource(BaseResource):
         ``copy_receiver_ids``. Example request body (JSON)::
 
             {"name": "Agreement", "message": "Please sign both documents.",
-             "max_total_credits": 2, "reminder": "weekly",
+             "max_total_credits": 2, "reminder": "weekly", "allow_handoff": true,
              "signers": [{"id": "signer-id", "verification_method": "Email",
                           "notification_methods": ["Email"]}],
              "documents": [
@@ -328,7 +332,7 @@ class EnvelopeResource(BaseResource):
         path = self._path(envelope_id, account_id)
         body = _editable(payload, {"name", "message", "document_ids"})
         if "document_ids" in body:
-            _ids(body["document_ids"], "document_ids")
+            validate_ids(body["document_ids"], "document_ids")
         return self._call_dict(
             "Failed to update envelope", lambda: self._http.patch(path, json=body)
         )

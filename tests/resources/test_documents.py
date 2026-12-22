@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -49,6 +50,21 @@ class MockHttp:
 
 
 class TestDocumentResource:
+    def test_upload_from_disk_uses_filename_and_bytes(self, tmp_path: Path) -> None:
+        path = tmp_path / "report.pdf"
+        path.write_bytes(b"%PDF-1.4")
+        http = MockHttp()
+        resource = DocumentResource(http, "acc")
+        resource.upload({"file_path": path})
+        assert http.last_kwargs["files"] == {"file": ("report.pdf", b"%PDF-1.4", "application/pdf")}
+        with pytest.raises(ValidationError, match="file_name"):
+            resource.upload({"file_path": path, "file_name": 1})
+
+    @pytest.mark.parametrize("tags", ["tag", [" "]])
+    def test_document_tags_require_a_list_of_nonblank_strings(self, tags: object) -> None:
+        with pytest.raises(ValidationError):
+            DocumentResource(MockHttp(), "acc").replace_tags("doc", tags)
+
     @pytest.mark.parametrize("team_id", [None, ""])
     def test_upload_without_a_team(self, team_id: str | None) -> None:
         http = MockHttp()
@@ -130,6 +146,9 @@ class TestDocumentResource:
     @pytest.mark.parametrize(
         "source",
         [
+            [],
+            {"file_path": ""},
+            {"buffer": "text", "file_name": "contract.pdf"},
             {"buffer": b"%PDF-1.4", "file_name": "contract.pdf", "file_path": "other.pdf"},
             {"buffer": b"%PDF-1.4", "file_name": "contract.pdf", "unexpected": True},
         ],
@@ -384,6 +403,16 @@ class TestWaitUntilReady:
         with pytest.raises(AssinafyError, match="failed"):
             resource.wait_until_ready("doc-1", timeout=1.0, poll_interval=0.01)
 
+    def test_slow_status_read_exhausts_timeout_without_sleeping(self) -> None:
+        from unittest.mock import patch
+
+        with recording_client({"status": "metadata_processing"}, []) as client:
+            with patch("assinafy.resources.documents.time") as clock:
+                clock.monotonic.side_effect = [0, 0, 2, 2]
+                with pytest.raises(AssinafyError, match="Timeout"):
+                    client.documents.wait_until_ready("doc", timeout=1)
+                clock.sleep.assert_not_called()
+
     def test_raises_timeout_when_status_never_settles(self) -> None:
         class PendingHttp(MockHttp):
             def get(self, url: str, **kwargs: object) -> object:
@@ -514,6 +543,11 @@ class TestTemplateDocuments:
     @pytest.mark.parametrize(
         ("signers", "options"),
         [
+            (["invalid"], None),
+            ([{"role_id": "r1", "id": "s1"}], []),
+            ([{"role_id": "r1", "id": "s1"}], {"name": " "}),
+            ([{"role_id": "r1", "id": "s1"}], {"message": 1}),
+            ([{"role_id": "r1", "id": "s1"}], {"tags": "tag"}),
             (
                 [{"role_id": "r1", "id": "s1", "notification_methods": ["Email", "Whatsapp"]}],
                 None,

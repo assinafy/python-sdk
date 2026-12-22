@@ -96,6 +96,8 @@ class TestSignerResource:
         resource = SignerResource(MockHttp(), "acc")
         with pytest.raises(ValidationError, match="At least one signer field"):
             resource.update("signer-1", {})
+        with pytest.raises(ValidationError, match="full_name"):
+            resource.update("signer-1", {"full_name": " "})
 
     def test_delete_requires_signer_id(self) -> None:
         resource = SignerResource(MockHttp(), "acc")
@@ -229,7 +231,7 @@ class TestSignerResource:
                 assert isinstance(params, dict)
                 page = params["page"]
                 data = (
-                    [{"id": "bad", "email": 123}]
+                    [None, {"id": "bad", "email": 123}]
                     if page == 1
                     else [{"id": "match", "email": "TARGET@EXAMPLE.COM"}]
                 )
@@ -380,6 +382,13 @@ class TestSignerResource:
             "full_name": "John Doe",
             "government_id": "12345",
         }
+
+    @pytest.mark.parametrize(
+        "body", [{"unknown": 1}, {"full_name": " "}, {"has_accepted_terms": 1}]
+    )
+    def test_confirm_data_rejects_invalid_fields(self, body: dict[str, object]) -> None:
+        with pytest.raises(ValidationError):
+            SignerResource(MockHttp(), "acc").confirm_data("doc", "code", body)
 
     def test_confirm_data_requires_at_least_one_field(self) -> None:
         resource = SignerResource(MockHttp(), "acc")

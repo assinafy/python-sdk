@@ -47,7 +47,6 @@ signer = client.signers.create({
 })
 request = {
     "method": "virtual",
-    "message": "Por favor, assine o documento.",
     "signers": [{
         "id": signer["id"],
         "verification_method": "Email",
@@ -55,11 +54,11 @@ request = {
         "step": 1,
     }],
 }
-estimate = client.assignments.estimate_cost(document["id"], {
-    "method": request["method"], "signers": request["signers"],
-})
+# Inclua aqui as opções de aprovação e transferência, se necessário.
+estimate = client.assignments.estimate_cost(document["id"], request)
 if not estimate["has_sufficient_resources"]:
     raise RuntimeError("Saldo insuficiente para solicitar assinaturas")
+request["message"] = "Por favor, assine o documento."
 request["max_total_credits"] = estimate["total_credits"]
 assignment = client.assignments.create(document["id"], request)
 ```
@@ -67,6 +66,21 @@ assignment = client.assignments.create(document["id"], request)
 O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
 
 Se a mesma pessoa assinar em duas capacidades, repita o ID exato em `signers` com dois valores diferentes de `sign_as`, como `"Buyer"` e `"Witness"`. Use os mesmos métodos, passo e configuração de incorporação nas duas entradas. A pessoa recebe um convite e assina uma vez. Em `collect`, informe `sign_as` em cada campo dessa pessoa e inclua pelo menos um campo por capacidade.
+
+### Aprovação e troca de signatário
+
+Em planos pagos, inclua em `request` as opções desejadas **antes de estimar o custo**. O documento precisa de pelo menos um signatário. Cada aprovador usa `Email` (padrão) ou `Whatsapp`. Todos precisam aprovar antes da primeira assinatura.
+
+```python
+request["approvers"] = [{"id": approver_id, "verification_method": "Email"}]
+request["allow_handoff"] = True
+```
+
+Após verificar o código da pessoa, consulte `public_client.signers.workflow(signer_access_code)`. Se `role` for `"approver"`, ofereça a opção de aprovar com `signers.approve(signer_access_code, scrolled_to_end=chegou_ao_fim)` ou recusar com `assignments.decline(document_id, assignment_id, motivo, signer_access_code)`. A aprovação não assina o documento. A recusa encerra o fluxo.
+
+Se `role` for `"signer"` e `handoff` estiver disponível, a pessoa pode transferir as pendências uma vez. Confirme os documentos e o destinatário antes de chamar `signers.handoff()`. A transferência invalida os links antigos. Em envelopes, `allow_handoff` vale para todos os documentos elegíveis ainda pendentes.
+
+O remetente pode consultar `client.assignments.preview_replacement(document_id, signer_id)` e escolher outro contato com `client.assignments.replace_signer()`. Preserve a ordem dos documentos e limite os créditos. Em caso de `409`, consulte as pendências novamente e peça nova confirmação. Veja [exemplos de transferência e substituição](README.en.md#approval-handoff-and-replacement).
 
 ### Verificação e notificação
 
@@ -160,7 +174,7 @@ Para mover um template, use `client.templates.move_to_team(template_id, team_id)
 
 Use `idempotency_key=` para recuperar a criação de um documento a partir de template após resposta perdida. Templates criam assignments de forma assíncrona: aguarde `assignment_created` antes de acessá-los; `wait_until_ready()` espera apenas a renderização.
 
-`client.contracts` lista, lê e atualiza termos, relaciona instrumentos, renova e encerra contratos. Escritas aceitam `updated_at` para impedir a sobrescrita de uma versão mais recente.
+`client.contracts` lista, lê e atualiza termos, relaciona instrumentos, renova e encerra contratos em todos os planos padrão, inclusive o gratuito. Escritas aceitam `updated_at` para impedir a sobrescrita de uma versão mais recente.
 
 ## Envelopes e assinatura dentro do aplicativo
 
@@ -234,7 +248,7 @@ Não repita automaticamente trocas ou renovações após erro de rede: a requisi
 
 ## Webhooks
 
-Configure `webhook_secret` e valide o corpo bruto antes de analisar o JSON. Depois de validar, deduplique por `webhook-id` dentro da janela de assinatura.
+Consulte `client.webhooks.list_event_types()` para escolher os eventos, incluindo `document_approved`, `approval_rejected`, `signer_handoff` e `signer_replaced`. Configure `webhook_secret`, valide o corpo bruto antes de analisar o JSON e deduplique por `webhook-id` dentro da janela de assinatura.
 
 ```python
 client = AssinafyClient(webhook_secret=os.environ["ASSINAFY_WEBHOOK_SECRET"])

@@ -402,6 +402,10 @@ class TestAssignmentResource:
         "payload",
         [
             {"method": "paper", "signers": ["s"]},
+            {"signers": ["s"], "message": 1},
+            {"signers": [1]},
+            {"signers": [{"id": "s", "step": True}]},
+            {"signers": [{"id": "s", "notification_method": "Email"}]},
             {"signers": "s"},
             {"signers": [{"id": "s", "verification_method": "SMS"}]},
             {"signers": [{"id": "s", "notification_methods": ["SMS"]}]},
@@ -413,6 +417,14 @@ class TestAssignmentResource:
     ) -> None:
         with pytest.raises(ValidationError):
             build_assignment_payload(payload)  # type: ignore[arg-type]
+
+    def test_assignment_inputs_are_unambiguous_before_io(self) -> None:
+        with recording_client({}, []) as client:
+            for submit in (client.assignments.create, client.assignments.estimate_cost):
+                with pytest.raises(ValidationError, match="mapping"):
+                    submit("doc", [])
+            with pytest.raises(ValidationError, match="account_id"):
+                client.assignments.list({"accountId": "other"})
 
     def test_get_for_signer_maps_signer_access_code_query_param(self) -> None:
         captured_url: list[str] = []
@@ -674,13 +686,14 @@ def test_two_capacities_share_one_contact_in_estimate_and_create(method: str) ->
     capacities = ["LegalRepresentative", "AttorneyInFact"]
     signers = [{"id": "signer-1", "sign_as": capacity} for capacity in capacities]
     signers[1]["verification_method"] = "Email"
-    body: dict[str, Any] = {"method": method, "signers": signers}
+    body: dict[str, Any] = {"method": method, "signers": signers, "entries": []}
     if method == "collect":
         field = COLLECT_ENTRIES[0]["fields"][0]
         body["entries"] = [
             {
                 "page_id": "page-1",
-                "fields": [{**field, "sign_as": capacity} for capacity in capacities],
+                "fields": [{**field, "sign_as": capacity} for capacity in capacities]
+                + [{**field, "signer_id": "single-capacity"}],
             }
         ]
     seen: list[httpx.Request] = []

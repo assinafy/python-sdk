@@ -192,6 +192,9 @@ class WebhookResource(BaseResource):
             ]
 
         Request body: none. OAuth requires ``documents:read``.
+        Workflow event IDs include ``document_approved``, ``approval_rejected``,
+        ``signer_handoff`` and ``signer_replaced``. Use this catalog to populate
+        subscription choices. The test delivery ``webhook_test`` cannot be subscribed.
         """
         return self._call_plain_list(
             "Failed to list webhook event types",

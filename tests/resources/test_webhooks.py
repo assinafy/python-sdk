@@ -333,6 +333,9 @@ class TestWebhookEndpoints:
         [
             {"url": "https://example.com/hook", "email": "ops@example.com"},
             {"url": "ftp://example.com", "email": "ops@example.com", "events": []},
+            {"url": 1, "email": "ops@example.com", "events": []},
+            {"url": "https://[", "email": "ops@example.com", "events": []},
+            {"url": "https://example.com", "email": "ops@example.com", "events": [], "name": 5},
             {"url": "http://example.com", "email": "ops@example.com", "events": []},
             {"url": "https://example.com", "email": "ops@example.com", "events": [], "x": 1},
             {
@@ -471,6 +474,15 @@ def test_rotation_missing_secret_and_test_endpoint_response() -> None:
         resource.test_endpoint("../other")
 
 
+def test_register_can_disable_without_overwriting_subscribed_events() -> None:
+    seen: list[httpx.Request] = []
+    contact = {"url": "https://example.com/hook", "email": "ops@example.com"}
+    current = {**contact, "is_active": True, "events": ["signer_replaced"]}
+    with recording_client(current, seen) as client:
+        client.webhooks.register({**contact, "is_active": False})
+    assert json.loads(seen[1].content) == {**current, "is_active": False}
+
+
 def test_register_uses_defaults_when_no_endpoint_exists() -> None:
     seen: list[httpx.Request] = []
     empty = {"url": None, "email": None, "events": [], "is_active": False, "updated_at": None}
@@ -501,6 +513,9 @@ def test_event_type_literal_matches_the_subscribable_events() -> None:
     from assinafy import WebhookEventType
 
     events = get_args(WebhookEventType)
-    assert len(events) == len(set(events)) == 37
+    assert len(events) == len(set(events)) == 41
+    assert {"document_approved", "approval_rejected", "signer_handoff", "signer_replaced"} <= set(
+        events
+    )
     assert {"signature_request_delivered", "signature_request_opened"} <= set(events)
     assert "webhook_test" not in events

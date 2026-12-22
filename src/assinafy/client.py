@@ -42,6 +42,7 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("GET", "sign/theme"),
         ("GET", "signers/self"),
         ("GET", "signers/identity-verification"),
+        ("GET", "signers/workflow"),
         # Published as credential-free; the SDK has no methods for them, but raw
         # requests through get_http_client() must not carry workspace credentials.
         ("POST", "authentication/mfa/verify"),
@@ -51,6 +52,8 @@ _NO_CLIENT_AUTH_OPERATIONS = frozenset(
         ("POST", "oauth/token"),
         ("POST", "signature"),
         ("POST", "sign/certified-copy"),
+        ("POST", "signers/approve"),
+        ("POST", "signers/handoff"),
         ("POST", "signers/identity-verification"),
         ("POST", "verify"),
         ("PUT", "authentication/request-password-reset"),

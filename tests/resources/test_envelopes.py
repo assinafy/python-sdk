@@ -62,6 +62,7 @@ def test_estimate_ignores_ceiling_and_sends_no_idempotency_header() -> None:
     ("method", "args", "verb", "path", "data"),
     [
         ("get", ("env",), "GET", "/env", {"id": "env"}),
+        ("update", ("env", {"name": "New name"}), "PATCH", "/env", {"id": "env"}),
         (
             "update",
             ("env", {"message": None, "document_ids": ["doc"]}),
@@ -166,6 +167,8 @@ def test_download_returns_zip_bytes_and_account_override() -> None:
         {"signers": []},
         {"signers": [{"id": "signer"}] * 21},
         {"documents": []},
+        {"documents": [{"id": " ", "signer_ids": ["signer"]}]},
+        {"documents": [{"id": "doc", "signer_ids": ["signer"], "allow_handoff": True}]},
         {"signers": [{"id": "signer", "step": 1}]},
         {
             "signers": [
@@ -245,7 +248,11 @@ def test_collect_geometry_and_owners_are_checked() -> None:
     with client_for({}, requests) as http:
         resource = EnvelopeResource(http, "account")
         resource.create(body)
-        body["documents"][0]["entries"][0]["fields"][0]["signer_id"] = "other"
+        fields = body["documents"][0]["entries"][0]["fields"]
+        fields.append({**fields[0], "signer_id": "other"})
+        with pytest.raises(ValidationError, match="field owners"):
+            resource.create(body)
+        fields.pop(0)
         with pytest.raises(ValidationError, match="field"):
             resource.create(body)
     assert len(requests) == 1
@@ -255,6 +262,8 @@ def test_collect_geometry_and_owners_are_checked() -> None:
     "args",
     [
         ("get", ("../other",)),
+        ("estimate_cost", ([],)),
+        ("create", ({"documents": [], "signers": []},)),
         ("download", ("env", "bad")),
         ("list", ({"status": []},)),
         ("list", ({"search": 1},)),

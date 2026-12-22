@@ -2,6 +2,20 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.10.0] - 2026-12-22
+
+### Added
+
+- Request approval before signing with `approvers`. Read the participant's
+  role with `signers.workflow()` and approve a document with `signers.approve()`.
+- Enable a one-time transfer on assignments and envelopes with `allow_handoff`.
+  Verified signers can transfer pending documents with `signers.handoff()`.
+- Preview pending documents and invitation costs with
+  `assignments.preview_replacement()`. Use `assignments.replace_signer()` to
+  select a new workspace contact and optionally cap the cost.
+- Added `document_approved`, `approval_rejected`, `signer_handoff` and
+  `signer_replaced` to `WebhookEventType`.
+
 ## [2.9.0] - 2026-12-18
 
 ### Added

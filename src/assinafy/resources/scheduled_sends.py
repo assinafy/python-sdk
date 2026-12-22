@@ -53,6 +53,7 @@ class ScheduledSendResource(BaseResource):
              "copy_receiver_ids": [], "reminder": "weekly", "require_scroll_to_end": true,
              "max_total_credits": 0}
 
+        Optional approvers and allow_handoff follow assignments.create().
         Collect uses entries as documented by assignments.create(), but at
         least one signer is always required here. send_at is an ISO datetime
         (no offset means UTC) or integer Unix seconds. Each signer must be a
@@ -82,7 +83,7 @@ class ScheduledSendResource(BaseResource):
              "signers": [{"id": "signer-id"}],
              "documents": [{"id": "document-id", "signer_ids": ["signer-id"]}]}
 
-        Optional message, reminder, max_total_credits, per-document expiration,
+        Optional message, reminder, allow_handoff, max_total_credits, per-document expiration,
         copies and collect entries follow envelopes.create(). Returns the
         scheduled-send object documented on this class with type=envelope.
         Requires the Envelopes feature, when scheduled and again when sent.

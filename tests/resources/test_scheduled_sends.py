@@ -74,6 +74,8 @@ def test_list_returns_pagination_and_keeps_workspace_credentials() -> None:
             "data": [{"id": "send"}],
             "meta": {"total": 1},
         }
+        assert client.scheduled_sends.list()["meta"] == {"total": 1}
+        assert not requests[1].url.query
     assert requests[0].headers["X-Api-Key"] == "test-key"
     assert dict(requests[0].url.params) == {"per-page": "5", "document_id": "doc"}
 

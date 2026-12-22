@@ -57,7 +57,8 @@ class ContractResource(BaseResource):
     """Contract lifecycle tracking on existing workspace documents.
 
     Reads require ``documents:read`` for OAuth, writes ``documents:write`` and
-    a plan with contract tracking. Tracking does not upload or sign a document.
+    a plan with contract tracking. All standard plans, including Free, include
+    tracking. Tracking does not upload or sign a document.
     Lifecycle transitions, membership, CPF/CNPJ validity and amendment ordering
     are checked by the API. Its field errors remain in ``ApiError.response_data``.
     """

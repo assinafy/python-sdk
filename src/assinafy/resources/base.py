@@ -13,6 +13,7 @@ from ..utils import (
     create_noop_logger,
     handle_assinafy_response,
     to_sdk_error,
+    validate_optional_bool,
 )
 
 _T = TypeVar("_T")
@@ -66,10 +67,7 @@ class BaseResource:
         request carrying ``signer-access-code`` without its API key or bearer
         token, so the code is the only credential.
         """
-        if extra.get("scrolled_to_end") is not None and not isinstance(
-            extra["scrolled_to_end"], bool
-        ):
-            raise ValidationError("scrolled_to_end must be boolean")
+        validate_optional_bool(extra.get("scrolled_to_end"), "scrolled_to_end")
         return clean_params(
             {
                 "signer_access_code": self._require_id(signer_access_code, "Signer access code"),

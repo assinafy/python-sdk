@@ -23,6 +23,7 @@ shapes are documented once and referenced by the methods that return them.
   - [2. Upload the document](#2-upload-the-document)
   - [3. Estimate the cost](#3-estimate-the-cost)
   - [4. Request the signatures](#4-request-the-signatures)
+  - [Approval, handoff and replacement](#approval-handoff-and-replacement)
   - [5. The signer's side](#5-the-signers-side)
   - [6. Track progress](#6-track-progress)
   - [7. Download the signed document](#7-download-the-signed-document)
@@ -513,6 +514,95 @@ and signs once. Each collect field for this person needs its own matching
 `sign_as`, with at least one field for each capacity. The certificate and
 `documents.signer_capacities()` show both capacities.
 
+### Approval, handoff and replacement
+
+On a paid plan, use an approval step when a reviewer must clear the document
+before anyone signs. Each approver is a distinct workspace contact. Verification
+defaults to `Email` and also accepts `Whatsapp`. All reviewers must approve.
+Keep at least one signer. The `Approve` signing capacity still requires a
+signature, while a reviewer records a decision without signing.
+
+For a new, unassigned document, use the same options for pricing and sending.
+Both options are independent. Omit `approvers` to skip review, or omit
+`allow_handoff` to disable transfers.
+
+```python
+proposal = {
+    "method": "virtual",
+    "signers": [{"id": signer_id}],
+    "approvers": [{"id": reviewer_id, "verification_method": "Email"}],
+    "allow_handoff": True,
+}
+price = client.assignments.estimate_cost(document_id, proposal)
+if not price["has_sufficient_resources"]:
+    raise RuntimeError(price["blocking_reason"])
+assignment = client.assignments.create(
+    document_id, {**proposal, "max_total_credits": price["total_credits"]}
+)
+```
+
+After verification, read the participant's role with the signer access code.
+For example, `{"role": "approver", "handoff": null}` identifies a reviewer
+who cannot transfer the documents. Let the reviewer choose an action after
+viewing the document. Set `reached_end` from the actual scroll position.
+
+```python
+workflow = client.signers.workflow(signer_access_code)
+if workflow["role"] == "approver":
+    if decision == "approve":
+        client.signers.approve(signer_access_code, scrolled_to_end=reached_end)
+    elif decision == "reject":
+        client.assignments.decline(document_id, assignment_id, reason, signer_access_code)
+```
+
+Approval sends `scrolled_to_end` in the JSON body. Rejection stops the
+document. A 409 on approval means the review is no longer pending.
+
+A verified Email or Whatsapp signer can transfer once when `handoff` is
+available. Show the current pending documents and required channels. On
+confirmation, send their IDs in order as `pending_ids`. Use
+`whatsapp_phone_number` for a WhatsApp recipient.
+
+```python
+if workflow["role"] == "signer" and workflow["handoff"] is not None and confirmed:
+    client.signers.handoff(
+        signer_access_code, document_ids=pending_ids, full_name="Example Recipient",
+        email="recipient@example.com", reason="Change of representative",
+    )
+```
+
+The old pending links expire. Original invitation rates apply. Envelopes take
+`allow_handoff` at the top level and transfer all remaining eligible documents
+in one invitation. Scheduled sends take the same options as their immediate
+counterparts plus `send_at`.
+
+The sender can also choose a replacement from workspace contacts. Preview the
+pending documents, channels and credit cost first. Confirm the ordered IDs,
+new contact and spending limit before submitting.
+
+```python
+preview = client.assignments.preview_replacement(document_id, outgoing_id)
+# Show the preview and obtain the sender's confirmation.
+if confirmed:
+    client.assignments.replace_signer(
+        document_id, outgoing_id, document_ids=pending_ids,
+        replacement_signer_id=new_contact_id, reason="Change of representative",
+        max_total_credits=approved_limit,
+    )
+```
+
+The outgoing ID goes in the path and the new ID in the JSON `signer_id`.
+Both transfer methods require a reason of 1–255 characters. Replacement
+preserves existing fields and signatures. A 404 on preview means no pending
+participant. On 409, fetch the current workflow or preview and get a new
+decision. A closed signer code returns 410. A plan restriction returns 403.
+
+The SDK returns workflow and preview objects unchanged after unwrapping.
+The API leaves the detailed transfer scope and preview fields unspecified.
+Approval, handoff and replacement return the unwrapped object or `{}` for
+an empty array. Track changes through `document_approved`, `approval_rejected`,
+`signer_handoff` and `signer_replaced`.
+
 ### 5. The signer's side
 
 Signers act with a **signer access code**, not with your API key. The
@@ -950,7 +1040,8 @@ rate limits. `breakdown` entries contain `code`, `name`, `cost`.
 
 `client.contracts` tracks terms on an existing workspace document. Upload the PDF
 first, then set its terms; tracking never changes the upload or signing flow.
-Writes require a plan with contract tracking. OAuth apps use `documents:read`
+All standard plans, including Free, support contract tracking. Writes require
+this feature. OAuth apps use `documents:read`
 for reads and `documents:write` for writes.
 
 ```python

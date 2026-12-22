@@ -1,10 +1,18 @@
 from __future__ import annotations
 
+import builtins
 import re
 from typing import Any
 
 from ..errors import AssinafyError, ValidationError
-from ..utils import QUERY_PARAM_ALIASES, build_signer_payload, clean_params, validate_email
+from ..utils import (
+    QUERY_PARAM_ALIASES,
+    build_signer_payload,
+    build_transfer_payload,
+    clean_params,
+    validate_email,
+    validate_optional_bool,
+)
 from .base import BaseResource
 
 _SIGNATURE_TYPES = frozenset({"signature", "initial"})
@@ -22,6 +30,7 @@ class SignerResource(BaseResource):
     The account-scoped methods (``create``/``get``/``list``/``update``/
     ``delete``) authenticate with the workspace API key or bearer token. The signer-session
     methods (``get_self``/``set_language``/``verify_code``/``confirm_data``/
+    ``workflow``/``approve``/``handoff``/
     ``accept_terms``/``identity_verification``/``start_identity_verification``/
     ``upload_signature``/``download_signature``/``stop_reminders``) send only
     the per-signer access code from the signing link.
@@ -240,6 +249,84 @@ class SignerResource(BaseResource):
         return self._call_dict(
             "Failed to fetch signer self",
             lambda: self._http.get("signers/self", params=query),
+        )
+
+    def workflow(self, signer_access_code: str) -> dict[str, Any]:
+        """``GET /signers/workflow?signer-access-code={access_code}`` — no body.
+
+        Read the verified participant's role and transfer scope. Example response::
+
+            {"role": "approver", "handoff": null}
+
+        Role is ``approver`` or ``signer``. Null means no handoff is available.
+        The SDK preserves the complete scope when present. Never infer the
+        pending documents from a previous invitation.
+        """
+        query = self._signer_query(signer_access_code)
+        return self._call_dict(
+            "Failed to read signer workflow",
+            lambda: self._http.get("signers/workflow", params=query),
+        )
+
+    def approve(
+        self, signer_access_code: str, *, scrolled_to_end: bool | None = None
+    ) -> dict[str, Any]:
+        """``POST /signers/approve?signer-access-code={access_code}``.
+
+        A verified approver accepts the current document without signing.
+        Send ``{}`` or ``{"scrolled_to_end": true}`` after reaching its end.
+        This flag belongs in JSON. Returns the unwrapped review result (empty
+        array mapped to ``{}``). HTTP 409 means the review is no longer pending.
+        To reject, call ``assignments.decline()`` with the reason.
+        """
+        query = self._signer_query(signer_access_code)
+        validate_optional_bool(scrolled_to_end, "scrolled_to_end")
+        body = clean_params({"scrolled_to_end": scrolled_to_end})
+        return self._call_dict_or_empty(
+            "Failed to approve document",
+            lambda: self._http.post("signers/approve", params=query, json=body),
+        )
+
+    def handoff(
+        self,
+        signer_access_code: str,
+        *,
+        document_ids: builtins.list[str],
+        full_name: str,
+        reason: str,
+        email: str | None = None,
+        whatsapp_phone_number: str | None = None,
+    ) -> dict[str, Any]:
+        """``POST /signers/handoff?signer-access-code={access_code}``.
+
+        A verified signer can transfer the pending documents once when the
+        sender enabled handoff. Use the IDs from :meth:`workflow`, a reason of
+        1–255 characters and the contact details needed by the original channels.
+        Example JSON request::
+
+            {"document_ids": ["doc", "annex"], "full_name": "Example Recipient",
+             "reason": "New representative", "email": "recipient@example.com"}
+
+        Supply ``whatsapp_phone_number`` for WhatsApp. The original invitation
+        rates apply. Success expires the old pending links and returns the
+        unwrapped result (empty array mapped to ``{}``). On HTTP 409 reload
+        the workflow and confirm the changed selection before trying again.
+        """
+        query = self._signer_query(signer_access_code)
+        body = build_transfer_payload(document_ids, reason)
+        body.update(
+            build_signer_payload(
+                {
+                    "full_name": full_name,
+                    "email": email,
+                    "whatsapp_phone_number": whatsapp_phone_number,
+                },
+                require_full_name=True,
+            )
+        )
+        return self._call_dict_or_empty(
+            "Failed to transfer pending documents",
+            lambda: self._http.post("signers/handoff", params=query, json=body),
         )
 
     def identity_verification(self, signer_access_code: str) -> dict[str, Any]:
@@ -467,18 +554,8 @@ class SignerResource(BaseResource):
                 raise ValidationError(f"{field} must be a non-empty string")
         if payload.get("email") is not None:
             validate_email(payload["email"])
-        accepted_terms = payload.get("has_accepted_terms")
-        if accepted_terms is not None and not isinstance(accepted_terms, bool):
-            raise ValidationError("has_accepted_terms must be boolean")
-        body = clean_params(
-            {
-                "full_name": payload.get("full_name"),
-                "email": payload.get("email"),
-                "government_id": payload.get("government_id"),
-                "whatsapp_phone_number": payload.get("whatsapp_phone_number"),
-                "has_accepted_terms": payload.get("has_accepted_terms"),
-            }
-        )
+        validate_optional_bool(payload.get("has_accepted_terms"), "has_accepted_terms")
+        body = clean_params(payload)
         if not body:
             raise ValidationError("At least one signer-data field is required")
         return self._call_dict_or_empty(

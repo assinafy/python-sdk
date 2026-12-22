@@ -60,6 +60,14 @@ class TestAccountResource:
         assert requests[4].method == "GET"
         assert requests[4].url.path == "/v1/accounts/acc-1/theme"
 
+    def test_sender_type_can_be_selected_after_creation(self) -> None:
+        seen: list[httpx.Request] = []
+        with recording_client({"id": "new"}, seen) as client:
+            account = client.accounts.create("Example")
+            client.accounts.update({"notification_sender_type": "Account"}, account["id"])
+        assert json.loads(seen[0].content) == {"name": "Example"}
+        assert json.loads(seen[1].content) == {"notification_sender_type": "Account"}
+
     def test_delete_omits_body_unless_force_is_true(self) -> None:
         requests: list[httpx.Request] = []
 

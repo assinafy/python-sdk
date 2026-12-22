@@ -521,3 +521,261 @@ def test_signer_list_preserves_document_readability(client: AssinafyClient) -> N
 
     client._http._transport = httpx.MockTransport(handler)
     assert client.signer_documents.list("signer", "code")["data"] == rows
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_approval_before_signing(client: AssinafyClient, accept: bool) -> None:
+    payload = {
+        "method": "virtual",
+        "signers": [{"id": "signer"}],
+        "approvers": [{"id": "first"}, {"id": "second", "verification_method": "Whatsapp"}],
+        "allow_handoff": True,
+    }
+    seen: list[httpx.Request] = []
+    replies = iter(
+        [
+            {"total_credits": 1},
+            {"id": "a"},
+            {"role": "approver", "handoff": None},
+            [],
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "data": next(replies)})
+
+    client._http._transport = httpx.MockTransport(handler)
+    price = client.assignments.estimate_cost("doc", payload)
+    invitation = {**payload, "max_total_credits": price["total_credits"]}
+    assignment = client.assignments.create("doc", invitation)
+    assert client.signers.workflow("code") == {"role": "approver", "handoff": None}
+    if accept:
+        assert client.signers.approve("code", scrolled_to_end=True) == {}
+        assert (seen[3].method, seen[3].url.path) == ("POST", "/v1/signers/approve")
+        assert json.loads(seen[3].content) == {"scrolled_to_end": True}
+    else:
+        client.assignments.decline("doc", assignment["id"], "Needs changes", "code")
+        assert (seen[3].method, seen[3].url.path) == (
+            "PUT",
+            "/v1/documents/doc/assignments/a/reject",
+        )
+        assert json.loads(seen[3].content) == {"decline_reason": "Needs changes"}
+    assert json.loads(seen[0].content) == payload
+    assert json.loads(seen[1].content) == invitation
+    assert (seen[2].method, seen[2].url.path) == ("GET", "/v1/signers/workflow")
+    assert not seen[2].content
+    for request in seen[2:]:
+        assert dict(request.url.params) == {"signer-access-code": "code"}
+        assert "X-Api-Key" not in request.headers and "Authorization" not in request.headers
+
+
+@pytest.mark.parametrize("flag", [True, False, None])
+def test_workflow_options_reach_envelopes_and_scheduled_sends(
+    client: AssinafyClient, flag: bool | None
+) -> None:
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"status": 200, "data": {}})
+
+    client._http._transport = httpx.MockTransport(handler)
+    send_at = "2030-01-01T10:00:00Z"
+    common = {"signers": [{"id": "s"}], "allow_handoff": flag}
+    envelope = {**common, "name": "Set", "documents": [{"id": "doc", "signer_ids": ["s"]}]}
+    client.envelopes.estimate_cost(envelope)
+    client.envelopes.create(envelope)
+    client.scheduled_sends.create_envelope({**envelope, "send_at": send_at})
+    client.scheduled_sends.create_assignment(
+        "doc",
+        {
+            **common,
+            "approvers": [{"id": "reviewer", "verification_method": None}],
+            "send_at": send_at,
+        },
+    )
+    assert seen[0] == seen[1]
+    assert seen[3]["approvers"] == [{"id": "reviewer"}]
+    for body in seen:
+        assert ("allow_handoff" in body) == (flag is not None)
+        assert body.get("allow_handoff") is flag
+
+
+@pytest.mark.parametrize("value", [None, False, True])
+def test_approval_scroll_is_optional_json(client: AssinafyClient, value: bool | None) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == ({} if value is None else {"scrolled_to_end": value})
+        return httpx.Response(200, json={"status": 200, "data": {"recorded": True}})
+
+    client._http._transport = httpx.MockTransport(handler)
+    assert client.signers.approve("code", scrolled_to_end=value) == {"recorded": True}
+
+
+@pytest.mark.parametrize(
+    "channel", [{"email": "new@example.com"}, {"whatsapp_phone_number": "+15550101001"}]
+)
+def test_handoff_uses_signer_session_only(client: AssinafyClient, channel: dict[str, str]) -> None:
+    selection = {"document_ids": ["second", "first"]}
+    recipient = {"full_name": "Example Recipient", "reason": "New representative", **channel}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert dict(request.url.params) == {"signer-access-code": "code"}
+        assert "X-Api-Key" not in request.headers and "Authorization" not in request.headers
+        if request.method == "GET":
+            return httpx.Response(
+                200, json={"status": 200, "data": {"role": "signer", "handoff": selection}}
+            )
+        assert (request.method, request.url.path) == ("POST", "/v1/signers/handoff")
+        assert json.loads(request.content) == {**selection, **recipient}
+        return httpx.Response(200, json={"status": 200, "data": []})
+
+    client._http._transport = httpx.MockTransport(handler)
+    scope = client.signers.workflow("code")["handoff"]
+    assert client.signers.handoff("code", document_ids=scope["document_ids"], **recipient) == {}
+
+
+@pytest.mark.parametrize("ceiling", [None, 0, 1.5])
+def test_sender_replacement_keeps_preview_order(
+    client: AssinafyClient, ceiling: float | None
+) -> None:
+    preview = {"document_ids": ["other", "doc"], "channels": ["Email"]}
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/documents/doc/signers/outgoing/replacement"
+        assert request.headers["X-Api-Key"] == "workspace-key" and not request.url.query
+        seen.append(request.method)
+        if request.method == "GET":
+            assert not request.content
+            return httpx.Response(200, json={"status": 200, "data": preview})
+        expected = {"document_ids": preview["document_ids"], "signer_id": "new", "reason": "Change"}
+        if ceiling is not None:
+            expected["max_total_credits"] = ceiling
+        assert json.loads(request.content) == expected
+        return httpx.Response(200, json={"status": 200, "data": {"signer_id": "new"}})
+
+    client._http._transport = httpx.MockTransport(handler)
+    current = client.assignments.preview_replacement("doc", "outgoing")
+    assert current == preview
+    result = client.assignments.replace_signer(
+        "doc",
+        "outgoing",
+        document_ids=current["document_ids"],
+        replacement_signer_id="new",
+        reason="Change",
+        max_total_credits=ceiling,
+    )
+    assert result == {"signer_id": "new"}
+    assert seen == ["GET", "POST"]
+
+
+@pytest.mark.parametrize(
+    "action,status",
+    [
+        ("workflow", 410),
+        ("approve", 409),
+        ("handoff", 409),
+        ("preview", 404),
+        ("replace", 409),
+        ("preview", 403),
+    ],
+)
+def test_workflow_refusal_is_not_retried(client: AssinafyClient, action: str, status: int) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(status, json={"status": status, "data": []})
+
+    client._http._transport = httpx.MockTransport(handler)
+    actions = {
+        "workflow": lambda: client.signers.workflow("code"),
+        "approve": lambda: client.signers.approve("code"),
+        "handoff": lambda: client.signers.handoff(
+            "code",
+            document_ids=["d"],
+            full_name="Example",
+            reason="Change",
+            email="recipient@example.com",
+        ),
+        "preview": lambda: client.assignments.preview_replacement("d", "s"),
+        "replace": lambda: client.assignments.replace_signer(
+            "d", "s", document_ids=["d"], replacement_signer_id="new", reason="Change"
+        ),
+    }
+    with pytest.raises(ApiError) as exc:
+        actions[action]()
+    assert calls == 1 and exc.value.status_code == status
+
+
+@pytest.mark.parametrize(
+    "approvers",
+    [
+        "single",
+        ["single"],
+        [{}],
+        [{"id": " "}],
+        [{"id": "a"}, {"id": "A "}],
+        [{"id": "a", "notification_methods": ["Email"]}],
+        [{"id": "a", "verification_method": "DigitalCertificate"}],
+        [{"id": "a", "verification_method": []}],
+    ],
+)
+def test_invalid_approvers_fail_locally(client: AssinafyClient, approvers: Any) -> None:
+    for submit in (client.assignments.estimate_cost, client.assignments.create):
+        with pytest.raises(ValidationError, match="Approver|approvers"):
+            submit("doc", {"signers": ["signer"], "approvers": approvers})
+
+
+def test_invalid_workflow_inputs_before_io(client: AssinafyClient) -> None:
+    client._http._transport = httpx.MockTransport(lambda request: pytest.fail("unexpected I/O"))
+    for call in [
+        lambda: client.signers.workflow(" "),
+        lambda: client.signers.approve(""),
+        lambda: client.signers.approve("code", scrolled_to_end=1),
+        lambda: client.assignments.preview_replacement("..", "s"),
+        lambda: client.assignments.preview_replacement("doc", "s/other"),
+        lambda: client.assignments.create("doc", {"signers": ["s"], "allow_handoff": 1}),
+        lambda: client.envelopes.create({"allow_handoff": "false"}),
+    ]:
+        with pytest.raises(ValidationError):
+            call()
+    recipient = {
+        "document_ids": ["doc"],
+        "full_name": "Example",
+        "email": "new@example.com",
+        "reason": "Change",
+    }
+    for change in [
+        {"full_name": ""},
+        {"email": "bad"},
+        {"document_ids": []},
+        {"document_ids": ["d", "d"]},
+        {"document_ids": [" "]},
+        {"reason": "  "},
+        {"reason": "x" * 256},
+    ]:
+        with pytest.raises(ValidationError):
+            client.signers.handoff("code", **{**recipient, **change})
+    with pytest.raises(ValidationError):
+        client.signers.handoff("", **recipient)
+    for change in [
+        {"replacement_signer_id": " "},
+        {"replacement_signer_id": "S "},
+        {"max_total_credits": -1},
+        {"document_ids": "doc"},
+        {"reason": False},
+    ]:
+        with pytest.raises(ValidationError):
+            client.assignments.replace_signer(
+                "doc",
+                "s",
+                **{
+                    "document_ids": ["doc"],
+                    "replacement_signer_id": "new",
+                    "reason": "Change",
+                    **change,
+                },
+            )

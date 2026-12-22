@@ -293,14 +293,33 @@ def build_signer_payload(payload: dict[str, Any], require_full_name: bool) -> di
         and (not isinstance(government_id, str) or not government_id.strip())
     ):
         raise ValidationError("government_id must be a non-empty string")
-    return clean_params(
-        {
-            "full_name": full_name,
-            "email": email,
-            "whatsapp_phone_number": phone,
-            "government_id": government_id,
-        }
-    )
+    return clean_params(payload)
+
+
+def validate_ids(value: Any, name: str) -> list[str]:
+    """Require a nonempty list of distinct IDs, preserving the server's order."""
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item.strip() for item in value)
+        or len(value) != len(set(value))
+    ):
+        raise ValidationError(f"{name} must be a nonempty list of unique IDs")
+    return value
+
+
+def build_transfer_payload(document_ids: list[str], reason: str) -> dict[str, Any]:
+    """Build the pending document selection and reason for handoff or replacement."""
+    validate_ids(document_ids, "document_ids")
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 255:
+        raise ValidationError("reason must contain 1–255 characters")
+    return {"document_ids": document_ids, "reason": reason}
+
+
+def validate_optional_bool(value: Any, name: str) -> None:
+    """Reject non-boolean flags, including integers, while allowing omission."""
+    if value is not None and not isinstance(value, bool):
+        raise ValidationError(f"{name} must be boolean")
 
 
 def validate_credit_ceiling(value: Any) -> None:
@@ -363,8 +382,7 @@ def validate_signer_methods(verification: Any, notifications: Any, embedded: Any
             and notifications != [verification]
         ):
             raise ValidationError("notification_methods must match the verification_method")
-    if embedded is not None and not isinstance(embedded, bool):
-        raise ValidationError("embedded must be boolean")
+    validate_optional_bool(embedded, "embedded")
     if embedded and verification not in {None, "Email", "Whatsapp"}:
         raise ValidationError("embedded signers require Email or Whatsapp verification")
 

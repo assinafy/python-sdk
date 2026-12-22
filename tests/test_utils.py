@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from decimal import FloatOperation, localcontext
 from unittest.mock import MagicMock
 
@@ -13,6 +14,7 @@ from assinafy.utils import (
     normalize_expand,
     to_sdk_error,
     validate_credit_ceiling,
+    validate_datetime,
     validate_expiration,
     validate_signer_methods,
 )
@@ -187,6 +189,12 @@ def test_expiration_rejects_malformed_unix_values(value: object) -> None:
         validate_expiration(value)
 
 
+@pytest.mark.parametrize("validate", [validate_expiration, validate_credit_ceiling])
+def test_oversized_decimal_exponent_raises_sdk_error(validate: Callable[[str], None]) -> None:
+    with pytest.raises(ValidationError):
+        validate("1e999999999999999999999")
+
+
 def test_numeric_validation_does_not_depend_on_decimal_float_traps() -> None:
     with localcontext() as context:
         context.traps[FloatOperation] = True
@@ -204,9 +212,13 @@ def test_validation_error_is_also_a_value_error() -> None:
     ["2026-01-01T12:00:00.5Z", "2026-01-01T12:00:00.1234567+03:00", "2026-01-01t12:00:00.12z"],
 )
 def test_datetime_accepts_any_fraction_length_on_every_python(value: str) -> None:
-    from assinafy.utils import validate_datetime
-
     validate_datetime(value, "updated_at")
+
+
+def test_null_timestamp_requires_explicit_opt_in() -> None:
+    validate_datetime(None, "updated_at", allow_none=True)
+    with pytest.raises(ValidationError):
+        validate_datetime(None, "updated_at")
 
 
 def test_api_error_exposes_the_www_authenticate_challenge() -> None:

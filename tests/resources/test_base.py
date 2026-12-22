@@ -3,7 +3,8 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from assinafy.errors import AssinafyError, ValidationError
+from assinafy import AssinafyClient
+from assinafy.errors import ApiError, AssinafyError, ValidationError
 from assinafy.resources.documents import DocumentResource
 
 
@@ -52,8 +53,32 @@ def test_object_and_list_response_helpers_reject_wrong_shapes() -> None:
             resource.get("doc-1")
         with pytest.raises(AssinafyError, match="non-list"):
             resource.statuses()
+        with pytest.raises(AssinafyError, match="non-list"):
+            resource.list()
+        with pytest.raises(AssinafyError, match="invalid payload"):
+            resource._call_nullable_dict("fetch", lambda: client.get("doc-1"))
     finally:
         client.close()
+
+
+def test_nested_list_keeps_rows_and_ignores_invalid_pagination_headers() -> None:
+    with AssinafyClient(account_id="acc") as client:
+        client._http._transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"status": 200, "data": {"data": [{"id": "d"}]}},
+                headers={"X-Pagination-Total-Count": "1", "X-Pagination-Page-Count": "unknown"},
+            )
+        )
+        assert client.documents.list() == {"data": [{"id": "d"}], "meta": {"total": 1}}
+
+
+def test_optional_lookup_propagates_permission_errors() -> None:
+    with AssinafyClient(account_id="acc") as client:
+        client._http._transport = httpx.MockTransport(lambda request: httpx.Response(403))
+        with pytest.raises(ApiError) as exc:
+            client.webhooks.get()
+        assert exc.value.status_code == 403
 
 
 def test_signer_query_aliases_the_access_code_and_drops_unset_extras() -> None:

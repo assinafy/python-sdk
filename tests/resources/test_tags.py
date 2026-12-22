@@ -87,6 +87,11 @@ class TestTagResource:
         with pytest.raises(ValidationError, match="Tag name"):
             resource.create({"color": "ff8800"})
 
+    @pytest.mark.parametrize("changes", [[], {}, {"name": None}])
+    def test_rejects_invalid_or_empty_tag_updates(self, changes: object) -> None:
+        with pytest.raises(ValidationError):
+            TagResource(MockHttp(), "acc").update("tag", changes)
+
     def test_rejects_invalid_color(self) -> None:
         resource = TagResource(MockHttp(), "acc")
         with pytest.raises(ValidationError, match="Tag color"):
