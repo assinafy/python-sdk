@@ -7,7 +7,7 @@ import os
 import re
 from collections.abc import Mapping
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from decimal import MAX_EMAX, MIN_ETINY, Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -138,6 +138,17 @@ def _parse_datetime(value: Any, name: str) -> datetime:
         raise ValidationError(f"{name} must be an RFC 3339 timestamp") from err
 
 
+def _finite_decimal(value: int | float | str, message: str) -> Decimal:
+    """Apply the same exponent limits with and without the native decimal module."""
+    try:
+        number = Decimal(str(value) if isinstance(value, float) else value)
+    except (InvalidOperation, ValueError):
+        raise ValidationError(message) from None
+    if not number.is_finite() or not MIN_ETINY <= number.adjusted() <= MAX_EMAX:
+        raise ValidationError(message)
+    return number
+
+
 def validate_expiration(value: Any, name: str = "expires_at", *, allow_none: bool = False) -> None:
     """Accept ISO dates, UTC datetimes, and finite Unix seconds without rewriting them.
 
@@ -155,11 +166,8 @@ def validate_expiration(value: Any, name: str = "expires_at", *, allow_none: boo
         or isinstance(value, str)
         and _NUMBER_RE.fullmatch(value.strip())
     ):
-        try:
-            number = Decimal(str(value) if isinstance(value, float) else value)
-        except InvalidOperation:
-            raise ValidationError(f"{name} must be a finite Unix timestamp") from None
-        if not number.is_finite() or not 0 <= number < _EXPIRATION_LIMIT:
+        number = _finite_decimal(value, f"{name} must be a finite Unix timestamp")
+        if not 0 <= number < _EXPIRATION_LIMIT:
             raise ValidationError(f"{name} must be a Unix time from 0 through 4294967295")
         return
     candidate = value
@@ -326,16 +334,13 @@ def validate_credit_ceiling(value: Any) -> None:
     """Validate an optional finite, nonnegative credit ceiling without changing its value."""
     if value is None:
         return
+    message = "max_total_credits must be a finite nonnegative number"
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        raise ValidationError("max_total_credits must be a finite nonnegative number")
+        raise ValidationError(message)
     if isinstance(value, str) and not _NUMBER_RE.fullmatch(value.strip()):
-        raise ValidationError("max_total_credits must be a finite nonnegative number")
-    try:
-        number = Decimal(str(value) if isinstance(value, float) else value)
-    except InvalidOperation:
-        raise ValidationError("max_total_credits must be a finite nonnegative number") from None
-    if not number.is_finite() or number < 0:
-        raise ValidationError("max_total_credits must be a finite nonnegative number")
+        raise ValidationError(message)
+    if _finite_decimal(value, message) < 0:
+        raise ValidationError(message)
 
 
 def idempotency_headers(key: str | None) -> dict[str, str]:

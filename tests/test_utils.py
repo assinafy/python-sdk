@@ -190,9 +190,12 @@ def test_expiration_rejects_malformed_unix_values(value: object) -> None:
 
 
 @pytest.mark.parametrize("validate", [validate_expiration, validate_credit_ceiling])
-def test_oversized_decimal_exponent_raises_sdk_error(validate: Callable[[str], None]) -> None:
+@pytest.mark.parametrize("value", ["1e999999999999999999999", "1e-999999999999999999999"])
+def test_oversized_decimal_exponent_raises_sdk_error(
+    validate: Callable[[str], None], value: str
+) -> None:
     with pytest.raises(ValidationError):
-        validate("1e999999999999999999999")
+        validate(value)
 
 
 def test_numeric_validation_does_not_depend_on_decimal_float_traps() -> None:

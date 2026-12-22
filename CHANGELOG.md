@@ -2,6 +2,13 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.10.1] - 2026-12-22
+
+### Fixed
+
+- Reject out-of-range decimal exponents in `max_total_credits` and numeric
+  `expires_at` values consistently across Python installations.
+
 ## [2.10.0] - 2026-12-22
 
 ### Added
