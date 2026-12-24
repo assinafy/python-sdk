@@ -11,6 +11,7 @@ from ..utils import (
     QUERY_PARAM_ALIASES,
     build_transfer_payload,
     clean_params,
+    idempotency_headers,
     normalize_expand,
     validate_credit_ceiling,
     validate_decline_reason,
@@ -44,6 +45,7 @@ _ASSIGNMENT_FIELDS = _ESTIMATE_FIELDS | frozenset(
         "copy_receivers",
         "reminder",
         "require_scroll_to_end",
+        "require_signature_image",
         "max_total_credits",
     }
 )
@@ -60,8 +62,7 @@ def build_assignment_payload(
     accepts the legacy ``signer_ids`` key as a synonym for ``signers``, and the
     legacy ``copy_receivers`` key as a synonym for ``copy_receiver_ids`` (the
     published request field, which is what is sent). Drops ``None`` values from
-    the optional fields (``message``, ``expires_at``, ``copy_receiver_ids``,
-    ``reminder``, ``entries``, ``approvers``, ``allow_handoff``).
+    the optional fields listed in :meth:`AssignmentResource.create`.
 
     ``allow_signers_without_id`` is for ``estimate-cost`` callers that supply
     signer descriptors without IDs. ``virtual`` needs at least one signer;
@@ -106,7 +107,7 @@ def build_assignment_payload(
     ):
         raise ValidationError("copy_receiver_ids must be a list of signer IDs")
     validate_reminder(payload.get("reminder"))
-    for flag in ("require_scroll_to_end", "allow_handoff"):
+    for flag in ("require_scroll_to_end", "require_signature_image", "allow_handoff"):
         validate_optional_bool(payload.get(flag), flag)
 
     if not signers and method == "virtual":
@@ -125,6 +126,7 @@ def build_assignment_payload(
             "copy_receiver_ids": copy_receivers,
             "reminder": payload.get("reminder"),
             "require_scroll_to_end": payload.get("require_scroll_to_end"),
+            "require_signature_image": payload.get("require_signature_image"),
             "allow_handoff": payload.get("allow_handoff"),
             "entries": entries,
             "max_total_credits": payload.get("max_total_credits"),
@@ -486,13 +488,16 @@ class AssignmentResource(BaseResource):
         self,
         document_id: str,
         payload: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /documents/{document_id}/assignments`` — request signatures.
 
         ``payload`` may contain ``method`` (``virtual``/``collect``),
         ``signers``, ``signer_ids`` (legacy alias), ``message``, ``expires_at``,
         ``copy_receiver_ids``, ``reminder``, ``max_total_credits``, ``approvers``,
-        ``allow_handoff``, and (collect-only) ``entries``. ``copy_receiver_ids`` lists the workspace
+        ``allow_handoff``, ``require_scroll_to_end``, ``require_signature_image``
+        and (collect only) ``entries``. ``copy_receiver_ids`` lists the workspace
         signers who receive a copy of the signed document; an empty or unknown
         ID answers ``400``. The legacy key ``copy_receivers`` is accepted and
         sent as ``copy_receiver_ids``; sending both is refused before the
@@ -505,9 +510,17 @@ class AssignmentResource(BaseResource):
         ``max_total_credits`` is a finite nonnegative number (numeric text is
         accepted); pass the last estimate's ``total_credits`` to cap spending.
         A higher cost returns HTTP 409 ``CreditCeilingExceeded`` without charges.
-        After a lost response, read the document before retrying creation: a
-        document takes only one assignment. Each ``signers``
-        entry may carry ``verification_method``, ``notification_methods`` and a
+        A document takes one assignment. Pass a unique, case-sensitive
+        ``idempotency_key`` for the ``Idempotency-Key`` header. Repeating it on
+        the same document returns the current assignment regardless of changes
+        to the body, without another invitation or charge. The key never expires.
+        HTTP 409 ``IdempotencyKeyInUse`` means the first request is still running.
+        Use printable ASCII without leading or trailing spaces for the key.
+        The SDK never retries automatically. An empty key or an OAuth token
+        without ``documents:read`` disables replay. Without a usable key, read
+        the document after a lost response before deciding whether to retry.
+
+        Each ``signers`` entry may carry ``verification_method``, ``notification_methods`` and a
         ``step`` (sequential signing order), and boolean ``embedded``. Embedded
         signers use Email or Whatsapp verification and need the Embed feature.
         They still receive their invitation, but their signing URL is null;
@@ -530,7 +543,11 @@ class AssignmentResource(BaseResource):
         price (paid plans only, default false). See ``signers.workflow()``.
 
         Set ``require_scroll_to_end`` to true to require a scroll declaration
-        before signing. False, null and omission leave the requirement off.
+        before signing. Set ``require_signature_image`` to true to require a
+        stored signature image for virtual signing. An existing image counts.
+        Collect always requires signature and initials images. Certificate
+        signers need neither. Both options are set only on creation and default
+        to false when omitted or null. Leave them out of :meth:`estimate_cost`.
         See :func:`build_assignment_payload`
         for full normalization rules.
 
@@ -568,6 +585,7 @@ class AssignmentResource(BaseResource):
 
             {
               "method": "virtual",
+              "require_signature_image": true,
               "message": "Please sign",
               "signers": [
                 {"id": "1031ff86...", "verification_method": "Email",
@@ -640,12 +658,13 @@ class AssignmentResource(BaseResource):
         """
         doc_id = self._path_id(document_id, "Document ID")
         body = build_assignment_payload(payload)
+        headers = idempotency_headers(idempotency_key)
         self._logger.info(
             "Creating assignment", {"document_id": doc_id, "signers": len(body.get("signers", []))}
         )
         return self._call_dict(
             "Failed to create assignment",
-            lambda: self._http.post(f"documents/{doc_id}/assignments", json=body),
+            lambda: self._http.post(f"documents/{doc_id}/assignments", json=body, headers=headers),
         )
 
     def estimate_cost(
@@ -950,6 +969,9 @@ class AssignmentResource(BaseResource):
         send text, an exact choice, a JSON number for a number field or a
         boolean for a checkbox (true when required). Omit ``value`` or send
         null to leave an optional item empty.
+        HTTP 400 ``SignatureMissing`` means a required signature image is absent,
+        including on virtual assignments with ``require_signature_image``.
+        Use :meth:`~assinafy.resources.signers.SignerResource.upload_signature`.
         Upload both signature and initial images before collect signing, even
         without an initials field. Those items use the stored images, not value;
         signatureDate uses the server's signing time in UTC-3. Omitted read-only

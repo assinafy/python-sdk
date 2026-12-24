@@ -94,8 +94,11 @@ class SignerDocumentResource(BaseResource):
         """``GET /signers/{signer_id}/documents?signer-access-code=...``.
 
         ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
-        default, at most 50) and ``envelope_id`` to filter one envelope. Other
-        keys are forwarded for deployment compatibility. The signer access code
+        default, at most 50), ``envelope_id``, ``search`` (document or signer name
+        or email), ``status`` (comma-separated, any match), ``method`` (virtual or
+        collect) and ``sort`` (name or updated_at, prefix with - for descending,
+        default -updated_at). The API ignores ``tags`` for signer access.
+        Other keys are forwarded for compatibility. The signer access code
         is required and is the only credential sent; an invalid code returns
         401. Use :meth:`list_as_workspace` to list with the workspace API key or
         bearer token instead.
@@ -146,10 +149,9 @@ class SignerDocumentResource(BaseResource):
 
         Lists the documents of a signer that belongs to the client's workspace,
         authenticated with the configured API key or bearer token. No signer
-        access code is sent; ``params`` must not contain one. ``params`` accepts
-        ``page``, ``per_page`` (sent as ``per-page``; 20 by default, at most 50)
-        and ``envelope_id`` keys. HTTP 404 means the signer is not in the
-        workspace.
+        access code is sent. Use the filters and pagination of :meth:`list`
+        plus ``tags`` (comma-separated tag IDs, all must match). HTTP 404 means
+        the signer is not in the workspace.
         Returns the same ``{"data": [Document, ...], "meta": {...}}`` shape as
         :meth:`list`.
 
@@ -176,18 +178,30 @@ class SignerDocumentResource(BaseResource):
         signer_id: str,
         params: dict[str, Any] | None,
         access_code: str | None,
+        *,
+        compact: bool = False,
+        search: str | None = None,
+        envelope_id: str | None = None,
     ) -> dict[str, Any]:
         sid = self._path_id(signer_id, "Signer ID")
         cleaned = clean_params(params if params is not None else {}, QUERY_PARAM_ALIASES)
         if "signer-access-code" in cleaned:
             raise ValidationError("Pass signer_access_code separately from params")
-        if cleaned.get("envelope_id") is not None:
+        for key, value in (("search", search), ("envelope_id", envelope_id)):
+            if value is not None:
+                if key in cleaned:
+                    raise ValidationError(f"Pass {key} only once")
+                cleaned[key] = value
+        if "envelope_id" in cleaned:
             self._path_id(cleaned["envelope_id"], "Envelope ID")
         if access_code is not None:
             cleaned = self._signer_query(access_code, **cleaned)
+        path = f"signers/{sid}/documents"
+        if compact:
+            path += "/search"
         return self._call_list(
-            "Failed to list signer documents",
-            lambda: self._http.get(f"signers/{sid}/documents", params=cleaned),
+            "Failed to search signer documents" if compact else "Failed to list signer documents",
+            lambda: self._http.get(path, params=cleaned),
         )
 
     def search(
@@ -197,17 +211,18 @@ class SignerDocumentResource(BaseResource):
         search: str | None = None,
         *,
         envelope_id: str | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``GET /signers/{signer_id}/documents/search?signer-access-code=...``.
 
-        Lightweight, compact counterpart to :meth:`list` (no pagination
-        parameters are documented for this endpoint). ``search`` is an optional
-        partial-match term; ``envelope_id`` optionally filters one envelope.
-        The signer access code is required and is the only
-        credential sent; use :meth:`search_as_workspace` for workspace access.
-        Returns ``{"data": [Document, ...]}`` where every
-        item has the complete
-        :class:`~assinafy.resources.documents.DocumentResource` shape.
+        Compact counterpart to :meth:`list`. Pass the same filters and pagination
+        in ``params``, for example ``{"method": "virtual", "page": 2, "per_page": 10}``.
+        Supply the partial match ``search`` and ``envelope_id`` once each, directly
+        or in ``params``. Returns document rows without ``assignment`` or ``pages``.
+        Pagination headers add ``meta`` as in :meth:`list`.
+
+        Only the signer access code is sent. For workspace credentials use
+        :meth:`search_as_workspace`.
         ``signer_id`` must match the access code's signer (HTTP 403 otherwise).
         Only reached signing steps are included (for an envelope code, only
         that envelope's documents); ``signing_urls`` are omitted from each
@@ -218,20 +233,21 @@ class SignerDocumentResource(BaseResource):
 
         Example response (``data`` envelope unwrapped)::
 
-            {"data": [{"resource": "document", "id": "document-id", "account_id": "account-id",
+            {"data": [{"id": "document-id", "account_id": "account-id",
              "template_id": null, "team_id": null, "name": "contract.pdf",
              "status": "metadata_ready",
              "artifacts": {"original": "https://api.example/document/original"},
              "is_closed": false, "signing_url": "https://app.example/sign/document-id",
              "decline_reason": null, "declined_by": null, "tags": [],
-             "assignment": null, "pages": [],
              "verification_code": null, "verification_url": null,
              "created_at": "2026-06-03T03:54:16Z",
-             "updated_at": "2026-06-03T03:54:17Z"}]}
+             "updated_at": "2026-06-03T03:54:17Z"}],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
         """
-        env_id = None if envelope_id is None else self._path_id(envelope_id, "Envelope ID")
-        query = self._signer_query(signer_access_code, search=search, envelope_id=env_id)
-        return self._search_documents(signer_id, query)
+        access_code = self._require_id(signer_access_code, "Signer access code")
+        return self._list_documents(
+            signer_id, params, access_code, compact=True, search=search, envelope_id=envelope_id
+        )
 
     def search_as_workspace(
         self,
@@ -239,41 +255,34 @@ class SignerDocumentResource(BaseResource):
         search: str | None = None,
         *,
         envelope_id: str | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``GET /signers/{signer_id}/documents/search`` with the workspace credentials.
 
         Searches the documents of a signer that belongs to the client's
         workspace, authenticated with the configured API key or bearer token;
-        no signer access code is sent. ``search`` is an optional partial-match
-        term; ``envelope_id`` optionally filters one envelope. Returns the same
-        ``{"data": [Document, ...]}`` shape as :meth:`search`. HTTP 404 means
+        no signer access code is sent. Use the same arguments and response
+        as :meth:`search`, including optional pagination metadata. As in
+        :meth:`list_as_workspace`, ``params`` can filter by ``tags``. HTTP 404 means
         the signer is not in the workspace.
 
         Request body: none.
 
         Example response (``data`` envelope unwrapped)::
 
-            {"data": [{"resource": "document", "id": "document-id",
+            {"data": [{"id": "document-id",
               "account_id": "account-id", "name": "contract.pdf",
               "template_id": null, "team_id": null, "status": "metadata_ready",
               "artifacts": {"original": "https://api.example/document/original"},
               "is_closed": false, "signing_url": "https://app.example/sign/document-id",
               "decline_reason": null, "declined_by": null, "tags": [],
-              "assignment": null, "pages": [],
               "verification_code": null, "verification_url": null,
               "created_at": "2026-06-03T03:54:16Z",
-              "updated_at": "2026-06-03T03:54:17Z"}]}
+              "updated_at": "2026-06-03T03:54:17Z"}],
+             "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
         """
-        env_id = None if envelope_id is None else self._path_id(envelope_id, "Envelope ID")
-        return self._search_documents(
-            signer_id, clean_params({"search": search, "envelope_id": env_id})
-        )
-
-    def _search_documents(self, signer_id: str, query: dict[str, Any]) -> dict[str, Any]:
-        sid = self._path_id(signer_id, "Signer ID")
-        return self._call_list(
-            "Failed to search signer documents",
-            lambda: self._http.get(f"signers/{sid}/documents/search", params=query),
+        return self._list_documents(
+            signer_id, params, None, compact=True, search=search, envelope_id=envelope_id
         )
 
     def sign_multiple(
@@ -287,7 +296,9 @@ class SignerDocumentResource(BaseResource):
 
         Set the query flag ``scrolled_to_end=True`` only after the signer has
         scrolled to the end of every listed document. A required declaration
-        missing from the request returns 400 ScrollToEndRequired.
+        missing from the request returns 400 ScrollToEndRequired. A document
+        sent with ``require_signature_image`` needs a stored signature image.
+        HTTP 400 ``SignatureMissing`` means the signer must upload one first.
 
         Signs several virtual documents in one call. Each must be pending
         signature and ready for this signer at the current signing step; an

@@ -131,6 +131,11 @@ place plaintext is safe. Point local and mock servers at `localhost`/`127.0.0.1`
 The client is a context manager and holds an HTTP connection pool; use `with`
 or call `close()` when you are finished.
 
+For English API messages set `client.get_http_client().headers["Accept-Language"] = "en"`.
+Use `"pt-BR"` for Brazilian Portuguese. Field names, values and error codes
+stay the same. Email and push use the recipient's language preference.
+WhatsApp messages are in Brazilian Portuguese.
+
 ## Quick start
 
 `upload_and_request_signatures` runs the common case end to end:
@@ -419,8 +424,12 @@ placement. `step` controls signing order: signers sharing a step sign in
 parallel, and the next step is notified once the previous one completes.
 
 ```python
+from uuid import uuid4
+
+key = str(uuid4())  # Persist this with the document ID before submitting.
 assignment = client.assignments.create(document["id"], {
     "method": "virtual",
+    "require_signature_image": True,
     "signers": [{
         "id": signer["id"],
         "verification_method": "Email",
@@ -429,8 +438,20 @@ assignment = client.assignments.create(document["id"], {
     }],
     "message": "Please review and sign.",
     "expires_at": "2030-12-31T23:59:59Z",
-})
+}, idempotency_key=key)
 ```
+
+Use printable ASCII without leading or trailing spaces for assignment,
+template and envelope keys. The optional `Idempotency-Key` header belongs
+to the document for assignment creation and never expires.
+After a lost response, repeat the call with the same case-sensitive key to recover
+the current assignment. A changed body cannot update it or trigger another
+invitation or charge. HTTP 409 `IdempotencyKeyInUse` means the first call is
+still running. The SDK makes one attempt per call. An empty key or an OAuth
+token without `documents:read` disables replay. Without replay, read the
+document before deciding whether to retry. Each document takes one assignment.
+HTTP 429 `FreePlanEmailLimit` means the workspace cannot send these invitations
+now. Respect `ApiError.retry_after`.
 
 For a `collect` assignment, start with a processed, unassigned document.
 Place reusable fields on specific pages using `entries`.
@@ -632,11 +653,24 @@ this declares that the signer reached the end of every listed document. A missin
 declaration returns HTTP 400 with `ScrollToEndRequired`. The certificate records
 the declaration. The page cannot establish whether the signer read the text.
 
-A virtual assignment submits an empty item list. Before collect signing, upload
-both `signature` and `initial` images, even if no initials field was placed:
+Virtual signing submits an empty item list. When `require_signature_image` is
+true, a stored signature image is required for both single and bulk signing.
+An existing signature counts. HTTP 400 `SignatureMissing` means the signer
+needs to supply one before continuing. Upload only an image they provide,
+using PNG by default or `content_type="image/jpeg"` for JPEG. For collect,
+both `signature` and `initial` are required even without a placed initials field.
+Missing initials produce `InitialsMissing`. Certificate signers draw neither.
+
+Set this boolean at creation, after assignment pricing. Omission, `None` or
+`False` keeps the default. Set it on the envelope itself to cover every document,
+including later additions. Scheduled assignments and envelopes use the same
+setting. For templates pass it in the creation options and optionally as
+`require_signature_image=True` to `estimate_cost_from_template()`. It adds
+no charge.
 
 ```python
 client.signers.upload_signature(signer_access_code, signature_png, "signature")
+# Collect also needs initials.
 client.signers.upload_signature(signer_access_code, initials_png, "initial")
 ```
 
@@ -701,18 +735,24 @@ trusting the event, then deduplicate on the `webhook-id` header:
 from assinafy import WebhookVerifier
 
 verifier = WebhookVerifier(os.environ["ASSINAFY_WEBHOOK_SECRET"])
-raw_body = request.get_data()
 
-if not verifier.verify_delivery(raw_body, request.headers):
-    return "Invalid signature", 401
+def receive_webhook(request, enqueue_once):
+    raw_body = request.get_data()
+    if not verifier.verify_delivery(raw_body, request.headers):
+        return "Invalid signature", 401
 
-event = verifier.extract_event(raw_body)
-event_type = verifier.get_event_type(event)   # e.g. "document_ready"
-target = verifier.get_event_object(event)     # the document acted on
-
-if event_type == "document_ready":
-    signed_pdf = client.documents.download(target["id"], "certificated")
+    event = verifier.extract_event(raw_body)
+    if event is None:
+        return "Invalid event", 400
+    if verifier.get_event_type(event) == "document_ready":
+        target = verifier.get_event_object(event)
+        enqueue_once(request.headers["webhook-id"], target["id"])
+    return "", 204
 ```
+
+Here `enqueue_once` is your application's durable queue operation. Use the
+delivery ID as a unique key, then download the document in the worker.
+Acknowledge the delivery only after the queue accepts the job.
 
 Polling and the activity log work too:
 
@@ -1203,13 +1243,13 @@ when you request `openid`), and returns the URL plus the transaction those later
 steps need. It makes no HTTP request.
 
 ```python
-start = oauth.start_authorization(
-    "https://myapp.example/oauth/callback",
-    ["documents:read", "documents:write", "offline_access"],
-)
-
-session["assinafy_oauth"] = start        # the user's server-side session
-return redirect(start["authorization_url"])   # a full page navigation, not AJAX
+def connect_workspace(session, redirect):
+    start = oauth.start_authorization(
+        "https://myapp.example/oauth/callback",
+        ["documents:read", "documents:write", "offline_access"],
+    )
+    session["assinafy_oauth"] = start  # Authenticated server-side session
+    return redirect(start["authorization_url"])
 ```
 
 ```python
@@ -1243,19 +1283,27 @@ code when the user declined.
 ```python
 from assinafy import ApiError, ValidationError
 
-transaction = session.pop("assinafy_oauth")
+def oauth_callback(request, session, save_tokens):
+    transaction = session.pop("assinafy_oauth", None)
+    if transaction is None:
+        return "Connection attempt expired", 400
+    try:
+        code = oauth.handle_callback(request.args, transaction)
+    except ValidationError:
+        return "Invalid authorization response", 400
+    except ApiError as err:
+        if str(err) == "access_denied":
+            return "You declined the connection", 200
+        raise
 
-try:
-    code = oauth.handle_callback(request.args, transaction)
-except ValidationError:
-    return "This response is not ours", 400     # state or iss mismatch
-except ApiError as err:
-    if str(err) == "access_denied":
-        return "You declined the connection", 200
-    raise
-
-tokens = oauth.exchange_code(code, transaction)
+    tokens = oauth.exchange_code(code, transaction)
+    save_tokens(tokens)
+    return "Connected", 200
 ```
+
+Implement `save_tokens` in your application to store the response securely
+for the current connection. Keep the tokens on the server. A successful
+exchange returns a mapping like this one.
 
 ```python
 {
@@ -1507,11 +1555,16 @@ preferences = client.users.notification_preferences()
 preferences = client.users.update_notification_preferences({
     "DocumentCompleted": True,
     "SignerDeclined": True,
+    "SignerEmailFailed": True,
 })
 ```
 
 `update_notification_preferences` merges a partial map; omitted keys keep their
-values. The response includes all 15 email preferences. On the Free plan,
+values. The response includes all 16 email preferences. `SignerEmailFailed`
+controls alerts about an undeliverable invitation. Owners can enable or
+suppress it workspace-wide with
+`accounts.update_notification_policy({"events": {"SignerEmailFailed": True}})`.
+It is email-only. On the Free plan,
 `PlanLimitNear` and `PlanLimitReached` control the owner's monthly emails
 when the workspace approaches or reaches its document allowance. Each owner
 sets these individually. Push preferences and workspace policies exclude both.
@@ -1770,7 +1823,11 @@ client.signer_documents.list(signer_id, signer_access_code, {"page": 1, "per_pag
 client.signer_documents.search(signer_id, signer_access_code, "contract")  # lightweight
 # With the workspace API key or token (the signer must belong to the workspace):
 client.signer_documents.list_as_workspace(signer_id, {"page": 1, "per_page": 20})
-client.signer_documents.search_as_workspace(signer_id, "contract")
+page = client.signer_documents.search_as_workspace(
+    signer_id, "contract",
+    params={"status": "pending_signature,certificated", "method": "virtual",
+            "sort": "-updated_at", "page": 1, "per_page": 20},
+)
 client.signer_documents.sign_multiple(["doc-1", "doc-2"], signer_access_code)
 # Mutually exclusive alternative:
 # client.signer_documents.decline_multiple(["doc-1"], "Unfavorable terms.", signer_access_code)
@@ -1783,9 +1840,15 @@ code; the optional argument and legacy artifact defaults remain for compatibilit
 but a no-code legacy link redirects and other artifacts are refused. Redirects
 surface as ApiError without being followed.
 
-`list(..., params={"envelope_id": envelope_id})` and
-`search(..., envelope_id=envelope_id)` filter a signer's documents by envelope;
-the workspace variants accept the same filter.
+The four list and search methods accept `params`. Use comma-separated statuses
+for any match, `method` for virtual or collect, and `sort` by name or updated_at
+with a leading minus for descending order. The default is `-updated_at`.
+Workspace requests can filter by comma-separated tag IDs in `tags` (all must
+match). The API ignores tags with a signer code. Supply `search` and
+`envelope_id` once each, either directly to search or inside `params`.
+Compact search omits `assignment` and `pages`. Both routes return
+`{"data": [...], "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}`
+when the API sends pagination headers. The page size is capped at 50.
 
 Only the signer-code list includes `is_readable`. When false, direct the signer
 to the document's own invitation before requesting its data, pages or files.

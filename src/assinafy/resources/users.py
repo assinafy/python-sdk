@@ -97,10 +97,12 @@ class UserResource(BaseResource):
              "DocumentExpired": true, "DocumentExpirationReset": true,
              "DocumentProcessingFailed": true,
              "TemplateProcessingFailed": true, "SignerWhatsappFailed": true,
+             "SignerEmailFailed": true,
              "ContractRenewalNotice": true, "ContractExpiring": true,
              "ContractExpired": true, "ContractRenewed": true,
              "PlanLimitNear": true, "PlanLimitReached": true}
 
+        SignerEmailFailed reports an undeliverable signature invitation.
         PlanLimitNear and PlanLimitReached control monthly emails to Free
         workspace owners approaching or reaching their document limit.
         Request body: none. Third-party OAuth applications receive ``403``
@@ -133,6 +135,7 @@ class UserResource(BaseResource):
              "DocumentExpired": true, "DocumentExpirationReset": true,
              "DocumentProcessingFailed": true,
              "TemplateProcessingFailed": true, "SignerWhatsappFailed": true,
+             "SignerEmailFailed": true,
              "ContractRenewalNotice": true, "ContractExpiring": false,
              "ContractExpired": true, "ContractRenewed": true,
              "PlanLimitNear": true, "PlanLimitReached": true}

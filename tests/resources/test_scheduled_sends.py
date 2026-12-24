@@ -26,6 +26,7 @@ def test_schedule_reuses_creation_body_without_mutating_input(envelope: bool, se
         }
     )
     body["send_at"] = send_at
+    body["require_signature_image"] = True
     original = deepcopy(body)
     with client_for({"id": "send", "status": "pending"}, requests) as http:
         resource = ScheduledSendResource(http, "account")

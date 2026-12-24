@@ -51,7 +51,7 @@ class ScheduledSendResource(BaseResource):
              "signers": [{"id": "signer-id", "sign_as": "Witness"}],
              "message": "Please sign", "expires_at": "2026-12-31T23:59:59Z",
              "copy_receiver_ids": [], "reminder": "weekly", "require_scroll_to_end": true,
-             "max_total_credits": 0}
+             "require_signature_image": true, "max_total_credits": 0}
 
         Optional approvers and allow_handoff follow assignments.create().
         Collect uses entries as documented by assignments.create(), but at
@@ -80,6 +80,7 @@ class ScheduledSendResource(BaseResource):
         JSON: the complete envelopes.create() body plus send_at::
 
             {"send_at": "2026-12-01T12:00:00Z", "name": "Agreement",
+             "require_signature_image": true,
              "signers": [{"id": "signer-id"}],
              "documents": [{"id": "document-id", "signer_ids": ["signer-id"]}]}
 

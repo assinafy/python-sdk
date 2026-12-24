@@ -20,6 +20,7 @@ from ..utils import (
     validate_credit_ceiling,
     validate_email,
     validate_expiration,
+    validate_optional_bool,
     validate_signer_capacity,
     validate_signer_methods,
     validate_tag_name,
@@ -42,7 +43,16 @@ _READY_STATUSES = frozenset(
 )
 _FAILED_STATUSES = frozenset({"failed", "rejected_by_signer", "rejected_by_user", "expired"})
 _TEMPLATE_OPTIONS = frozenset(
-    {"name", "message", "expires_at", "editor_fields", "tags", "max_total_credits", "team_id"}
+    {
+        "name",
+        "message",
+        "expires_at",
+        "editor_fields",
+        "tags",
+        "max_total_credits",
+        "team_id",
+        "require_signature_image",
+    }
 )
 _TEMPLATE_SIGNER_FIELDS = frozenset(
     {
@@ -157,7 +167,8 @@ class DocumentResource(BaseResource):
         default, at most 50 — a larger value answers 50), ``search`` (partial
         match on document name, signer name or signer email), ``sort``
         (``name`` or ``updated_at``, prefixed by ``-`` for descending; default
-        ``-updated_at``; other values are ignored), ``status``, ``method``
+        ``-updated_at``; other values are ignored), ``status`` (comma-separated
+        values match any listed status), ``method``
         (``virtual`` or ``collect``), ``envelope_id`` and ``tags``
         (comma-separated tag IDs; only documents having all of them). Returns
         ``{"data": [...], "meta": {...}}`` where ``meta`` is built from the
@@ -328,7 +339,8 @@ class DocumentResource(BaseResource):
         A compact counterpart to :meth:`list`: it returns documents **without**
         the expanded ``assignment`` / ``pages`` fields, which makes it cheaper
         for autocomplete/typeahead. ``params`` accepts ``search`` (partial match
-        on document name / signer name / signer email), ``status``,
+        on document name / signer name / signer email), comma-separated ``status``
+        (any match) and ``tags`` (all IDs), ``method`` (virtual or collect),
         ``envelope_id``, ``sort`` (``name``/``updated_at`` with optional ``-``
         for descending; default ``-updated_at``, other values are ignored), and
         the usual ``page`` / ``per_page`` (sent as ``per-page``; 20 by default,
@@ -809,6 +821,9 @@ class DocumentResource(BaseResource):
         ``{"field_id": "...", "value": "..."}``, a list of tag names, and
         ``team_id`` to file the document under a team the caller belongs to
         (403 ``PlanRestricted`` without the Teams plan feature).
+        Set ``require_signature_image=True`` in ``options`` for the generated
+        assignment to require a signature image on virtual documents.
+        Certificate signers are exempt. False, null and omission keep the default.
         Every placed Editor field needs a non-empty string value.
         A team template always assigns its team to the new document. Omit
         ``team_id`` or match that team. For a workspace template an empty
@@ -823,6 +838,7 @@ class DocumentResource(BaseResource):
         None, zero and empty text mean no expiration.
 
         ``idempotency_key`` sends the optional ``Idempotency-Key`` header.
+        Use printable ASCII without leading or trailing spaces for the key.
         Use a new, case-sensitive key per intended document. A retry with the
         same key returns the first document without creating or charging again,
         regardless of body changes. The key belongs to this template and never
@@ -836,6 +852,7 @@ class DocumentResource(BaseResource):
             {"signers": [{"role_id": "role-1", "email": "signer@example.com",
                           "name": "Example Signer", "verification_method": "Email",
                           "notification_methods": ["Email"], "step": 1}],
+             "require_signature_image": true,
              "name": "NDA - Example Signer", "message": "Please sign.",
              "expires_at": "2030-12-31T23:59:59Z",
              "editor_fields": [{"field_id": "field-id", "value": "Contract terms"}],
@@ -890,20 +907,22 @@ class DocumentResource(BaseResource):
         template_id: str,
         signers: builtins.list[dict[str, Any]],
         account_id: str | None = None,
+        *,
+        require_signature_image: bool | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/templates/{template_id}/documents/estimate-cost``.
 
         Unlike :meth:`create_from_template`, contact information is not required
         here — only ``role_id`` and optionally ``verification_method`` /
         ``notification_methods`` and ``sign_as`` per signer. Capacity adds no charge.
-        Do not select
-        ``DigitalCertificate`` for a role with placed fields: that template
+        Optional ``require_signature_image`` is a boolean and does not affect
+        pricing. Avoid ``DigitalCertificate`` for a role with placed fields: that template
         produces a collect assignment, while certificate signing requires a
         virtual assignment.
 
         Example request body (JSON)::
 
-            {"signers": [{"role_id": "role-1"}]}
+            {"signers": [{"role_id": "role-1"}], "require_signature_image": true}
 
         Returns a cost-estimate object (``data`` envelope unwrapped) with the
         same shape as :meth:`assinafy.resources.assignments.AssignmentResource.estimate_cost`.
@@ -924,7 +943,13 @@ class DocumentResource(BaseResource):
         if not isinstance(signers, list) or not signers:
             raise ValidationError("At least one signer is required")
         _validate_template_signers(signers, estimate=True)
-        body = {"signers": [clean_params(signer) for signer in signers]}
+        validate_optional_bool(require_signature_image, "require_signature_image")
+        body = clean_params(
+            {
+                "signers": [clean_params(signer) for signer in signers],
+                "require_signature_image": require_signature_image,
+            }
+        )
         return self._call_dict(
             "Failed to estimate cost from template",
             lambda: self._http.post(
@@ -1278,6 +1303,7 @@ def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
     if expires_at is not None:
         validate_expiration(expires_at, "expires_at")
     validate_credit_ceiling(options.get("max_total_credits"))
+    validate_optional_bool(options.get("require_signature_image"), "require_signature_image")
     if "team_id" in options:
         build_team_target(options["team_id"])
     tags = options.get("tags")

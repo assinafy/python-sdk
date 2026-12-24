@@ -576,8 +576,9 @@ class SignerResource(BaseResource):
         """``POST /signature?signer-access-code=...&type={signature|initial}&reuse=...``.
 
         Uploads the signer's signature (or initials) image. ``content`` is the
-        raw PNG (``image/png``) or JPEG (``image/jpeg``) bytes. Both image types
-        are required for collect signing, even without an initials field. One
+        raw PNG (``image/png``) or JPEG (``image/jpeg``) request body. Virtual
+        signing with ``require_signature_image`` needs the signature image only.
+        Collect requires both images even without an initials field. One
         image per type is stored on the signer and serves all their documents:
         an upload replaces it for what is signed next, while a completed
         signature keeps the images it was made with, so documents already

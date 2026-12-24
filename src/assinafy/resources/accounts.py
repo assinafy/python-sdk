@@ -205,7 +205,8 @@ class AccountResource(BaseResource):
               "DocumentCancelled": true, "DocumentAboutToExpire": true,
               "DocumentExpired": true, "DocumentExpirationReset": true,
               "DocumentProcessingFailed": true, "TemplateProcessingFailed": true,
-              "SignerWhatsappFailed": true, "ContractRenewalNotice": true,
+              "SignerWhatsappFailed": true, "SignerEmailFailed": true,
+              "ContractRenewalNotice": true,
               "ContractExpiring": true, "ContractExpired": true, "ContractRenewed": true,
               "SignerViewed": false, "SignerSigned": true, "SignerIdentityReviewRequired": true}}
 

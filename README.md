@@ -39,6 +39,8 @@ O cliente remove credenciais de workspace das rotas públicas e de signatário; 
 O atalho `upload_and_request_signatures()` envia o PDF, cria signatários, espera o processamento e solicita assinaturas virtuais. As etapas não são transacionais: em caso de falha, `AssinafyError.context` contém os IDs já criados. Para controlar métodos, respostas e custos, use os recursos:
 
 ```python
+from uuid import uuid4
+
 document = client.documents.upload({"file_path": "./contrato.pdf"})
 document = client.documents.wait_until_ready(document["id"])
 signer = client.signers.create({
@@ -60,8 +62,14 @@ if not estimate["has_sufficient_resources"]:
     raise RuntimeError("Saldo insuficiente para solicitar assinaturas")
 request["message"] = "Por favor, assine o documento."
 request["max_total_credits"] = estimate["total_credits"]
-assignment = client.assignments.create(document["id"], request)
+request["require_signature_image"] = True
+key = str(uuid4())  # Salve a chave com o ID do documento antes do envio.
+assignment = client.assignments.create(document["id"], request, idempotency_key=key)
 ```
+
+Use chaves em ASCII imprimível, sem espaços no início ou no fim, para assignments, templates e envelopes.
+
+Se perder a resposta, repita `assignments.create()` com a mesma chave e o mesmo documento. A API devolve o assignment atual sem reenviar convites nem cobrar novamente. A chave diferencia maiúsculas de minúsculas e não expira. Em caso de `409 IdempotencyKeyInUse`, aguarde a primeira chamada terminar. Com OAuth, a recuperação exige `documents:read` além de `documents:write`. Sem chave válida, consulte o documento antes de tentar de novo.
 
 O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
 
@@ -97,9 +105,16 @@ No fluxo biométrico, consulte `signers.identity_verification(code)` e inicie `s
 
 O signatário recebe o convite e informa o código de verificação. Use o código de acesso da sessão apenas no fluxo do signatário. Ele é diferente do código de verificação. O link de convite não fornece acesso direto ao documento. Para A1/A3, use a página da Assinafy. Para o fluxo virtual por e-mail do exemplo, use o código abaixo após o consentimento do signatário.
 
+### Imagem da assinatura e rolagem
+
+O exemplo exige uma imagem na assinatura virtual. Defina `require_signature_image` na criação, após a estimativa. Se a pessoa já tiver uma assinatura salva, poderá usá-la. Se faltar a imagem, a assinatura individual ou em lote retorna `400 SignatureMissing`. Peça à pessoa que forneça uma imagem PNG ou JPEG antes de tentar novamente.
+
+O mesmo campo vale para envios agendados, para `options` de documentos criados por template e para o envelope inteiro, inclusive documentos adicionados depois. A opção não altera o preço. Omitir o campo, usar `False` ou `None` mantém o comportamento padrão. O certificado digital dispensa a imagem.
+
 Para exigir a rolagem até o fim, envie `"require_scroll_to_end": True` no corpo do assignment imediato ou agendado. A interface inicia `chegou_ao_fim` com `False` e só muda para `True` quando o signatário alcança o fim do documento. Em `signer_documents.sign_multiple()`, a declaração vale para todos os documentos. Se faltar uma declaração obrigatória, a API retorna `400 ScrollToEndRequired`.
 
 ```python
+# A interface coleta os códigos, a imagem PNG e a confirmação da rolagem.
 with AssinafyClient() as public_client:
     public_client.signers.verify_code(signer_access_code, verification_code)
     public_client.signers.confirm_data(document["id"], signer_access_code, {
@@ -110,6 +125,8 @@ with AssinafyClient() as public_client:
     )
     if view.get("require_scroll_to_end") and not chegou_ao_fim:
         raise ValueError("Percorra o documento até o fim antes de assinar")
+    if assinatura_png is not None:  # Envie somente se a pessoa fornecer outra imagem.
+        public_client.signers.upload_signature(signer_access_code, assinatura_png)
     signed = public_client.assignments.sign(
         view["id"], view["assignment"]["id"], [], signer_access_code,
         scrolled_to_end=chegou_ao_fim,
@@ -125,6 +142,16 @@ if status["status"] == "certificated":
 ```
 
 Em `client.documents.search({"expand": "awaiting_certification"})`, o valor `True` indica que todos já assinaram e a certificação ainda não começou. O status continua `pending_signature`. Em `signer_documents.list()`, `is_readable` indica se a sessão permite a leitura. Uma análise de identidade em andamento pode permitir leitura antes da aprovação.
+
+A busca de documentos do signatário aceita os mesmos filtros e a mesma paginação da lista. A resposta compacta omite `assignment` e `pages`. Use `search_as_workspace()` com a chave ou o token do workspace. Na sessão do signatário, use `search(signer_id, signer_access_code, "contrato", params=filtros)`. A API ignora `tags` nessa sessão.
+
+```python
+filtros = {"status": "pending_signature,certificated", "method": "virtual",
+           "sort": "-updated_at", "page": 1, "per_page": 20}
+resultados = client.signer_documents.search_as_workspace(
+    signer["id"], "contrato", params=filtros
+)
+```
 
 ### Campos de preenchimento
 
@@ -251,10 +278,12 @@ Não repita automaticamente trocas ou renovações após erro de rede: a requisi
 Consulte `client.webhooks.list_event_types()` para escolher os eventos, incluindo `document_approved`, `approval_rejected`, `signer_handoff` e `signer_replaced`. Configure `webhook_secret`, valide o corpo bruto antes de analisar o JSON e deduplique por `webhook-id` dentro da janela de assinatura.
 
 ```python
-client = AssinafyClient(webhook_secret=os.environ["ASSINAFY_WEBHOOK_SECRET"])
-if not client.webhook_verifier.verify_delivery(raw_body, request_headers):
+from assinafy import WebhookVerifier
+
+verifier = WebhookVerifier(os.environ["ASSINAFY_WEBHOOK_SECRET"])
+if not verifier.verify_delivery(raw_body, request_headers):
     raise ValueError("Assinatura de webhook inválida")
-event = client.webhook_verifier.extract_event(raw_body)
+event = verifier.extract_event(raw_body)
 ```
 
 ## Respostas, erros e referência
@@ -266,6 +295,8 @@ Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar
 O upload e a criação a partir de um template sem equipe aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
 
 Em `users.me()`, consulte `user.is_mfa_enabled` e a política `require_mfa` de cada workspace em `accounts`. Um proprietário com autenticação em dois fatores ativa pode exigi-la com `accounts.update({"require_mfa": True})`. A política se aplica ao painel e aos aplicativos da Assinafy. Use `accounts.upload_logo_details({"file_path": "logo.png"})` para obter `mime_type`, `version` e `updated_at` no envio da imagem.
+
+Para receber avisos de falha na entrega de convites por e-mail, use `client.users.update_notification_preferences({"SignerEmailFailed": True})`. O proprietário controla o envio para o workspace com `client.accounts.update_notification_policy({"events": {"SignerEmailFailed": True}})`. Essa preferência não se aplica a push. Aplicativos OAuth de terceiros não podem alterar essas configurações.
 
 Use `client.users.update_notification_preferences({"PlanLimitNear": True, "PlanLimitReached": True})` para receber os avisos mensais de consumo do plano gratuito. Esses avisos são pessoais e exclusivos de e-mail.
 

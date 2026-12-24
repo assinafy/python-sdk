@@ -2,6 +2,25 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.11.0] - 2026-12-24
+
+### Added
+
+- Recover an assignment after a lost response with
+  `assignments.create(..., idempotency_key=...)`.
+- Require a stored signature image for virtual signing with
+  `require_signature_image` on assignments, envelopes, scheduled sends and
+  documents created from templates.
+- Filter, sort and paginate signer document searches with `params` under
+  signer or workspace credentials.
+- Configure `SignerEmailFailed` delivery alerts in user email preferences
+  and workspace notification policy.
+
+### Fixed
+
+- Reject idempotency keys with leading or trailing spaces before sending
+  the request.
+
 ## [2.10.1] - 2026-12-22
 
 ### Fixed

@@ -12,8 +12,7 @@ class TemplateResource(BaseResource):
     Document creation from a template lives on
     :meth:`assinafy.resources.documents.DocumentResource.create_from_template`.
 
-    ``get`` is retained for compatibility with deployments that still serve
-    the legacy single-template route; current deployments may return 404.
+    Use ``get`` to read a single template with its default document tags.
     Team members see all team templates, including in sender-only teams.
     """
 
@@ -86,7 +85,8 @@ class TemplateResource(BaseResource):
     def get(self, template_id: str, account_id: str | None = None) -> dict[str, Any]:
         """``GET /accounts/{account_id}/templates/{template_id}`` — fetch one template.
 
-        This legacy compatibility route may return 404.
+        Production serves this legacy route for an existing workspace
+        template. A missing template or unavailable route returns HTTP 404.
         ``default_document_tags`` lists the tags auto-applied to documents
         created from this template.
 

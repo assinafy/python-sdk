@@ -347,8 +347,8 @@ def idempotency_headers(key: str | None) -> dict[str, str]:
     """Build an optional idempotency header without allowing header control characters."""
     if key is None:
         return {}
-    if not isinstance(key, str) or any(ord(char) < 32 or ord(char) > 126 for char in key):
-        raise ValidationError("idempotency_key must be printable ASCII")
+    if not isinstance(key, str) or not key.isascii() or not key.isprintable() or key != key.strip():
+        raise ValidationError("idempotency_key must be printable ASCII without surrounding spaces")
     return {"Idempotency-Key": key}
 
 

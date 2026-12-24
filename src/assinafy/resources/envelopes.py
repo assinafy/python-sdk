@@ -88,10 +88,12 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             "max_total_credits",
             "reminder",
             "allow_handoff",
+            "require_signature_image",
         },
     )
     validate_reminder(body.get("reminder"))
-    validate_optional_bool(body.get("allow_handoff"), "allow_handoff")
+    for flag in ("allow_handoff", "require_signature_image"):
+        validate_optional_bool(body.get(flag), flag)
     if "name" not in body:
         raise ValidationError("Envelope name is required")
     for name, items in (("signers", body.get("signers")), ("documents", body.get("documents"))):
@@ -227,6 +229,9 @@ class EnvelopeResource(BaseResource):
         On paid plans, ``allow_handoff=True`` lets a verified Email or Whatsapp
         signer transfer all their remaining eligible documents once. One
         invitation is charged at the original channel price. Default false.
+        Set ``require_signature_image=True`` on the envelope to require a stored
+        signature image on every virtual document, including later additions.
+        Certificate signers are exempt. False, null and omission keep the default.
         ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none): automatic
         e-mail reminders for the whole envelope, as on an assignment; it needs
         a plan with automatic reminders (``403`` ``PlanRestricted`` otherwise,
@@ -243,6 +248,7 @@ class EnvelopeResource(BaseResource):
 
             {"name": "Agreement", "message": "Please sign both documents.",
              "max_total_credits": 2, "reminder": "weekly", "allow_handoff": true,
+             "require_signature_image": true,
              "signers": [{"id": "signer-id", "verification_method": "Email",
                           "notification_methods": ["Email"]}],
              "documents": [
@@ -270,6 +276,7 @@ class EnvelopeResource(BaseResource):
 
         Optional Idempotency-Key header identifies one creation permanently in
         this workspace; reuse returns the first envelope regardless of body.
+        Use printable ASCII without leading or trailing spaces for the key.
         409 IdempotencyKeyInUse means creation is in progress; CreditCeilingExceeded
         means the total exceeds the ceiling. A 429 FreePlanEmailLimit means the
         invitations exceed the remaining daily allowance. Wait for the number of
@@ -288,7 +295,7 @@ class EnvelopeResource(BaseResource):
         """``POST /accounts/{accountId}/envelopes/estimate-cost`` — price a creation.
 
         Send the :meth:`create` body with the same ``signers``. ``max_total_credits`` is
-        dropped. ``reminder`` is checked as on creation and prices nothing.
+        dropped. ``reminder`` and ``require_signature_image`` add no cost.
         The same plan and free-workspace signer limits apply (``403``).
         No documents, invitations or charges are created. Balances,
         ``blocking_reason`` (``PendingPayment``, ``InsufficientDocuments`` or

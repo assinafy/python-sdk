@@ -161,6 +161,7 @@ _WorkspaceEmailEvent = Literal[
     "DocumentProcessingFailed",
     "TemplateProcessingFailed",
     "SignerWhatsappFailed",
+    "SignerEmailFailed",
 ]
 NotificationPreferenceCode = Literal[_WorkspaceEmailEvent, "PlanLimitNear", "PlanLimitReached"]
 NOTIFICATION_PREFERENCE_CODES = frozenset(get_args(NotificationPreferenceCode))

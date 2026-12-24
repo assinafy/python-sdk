@@ -8,6 +8,8 @@ import httpx
 import pytest
 
 from assinafy import ApiError, AssinafyClient, AssinafyError, ValidationError
+from tests.conftest import recording_client
+from tests.resources.test_envelopes import payload as envelope_payload
 
 
 @pytest.fixture
@@ -295,7 +297,94 @@ def test_expiration_numeric_and_empty_values_are_preserved(
         client.assignments.reset_expiration("doc", "assignment", expiration)
 
 
-@pytest.mark.parametrize("key", [None, "", "Case-Sensitive-Key"])
+@pytest.mark.parametrize("bulk", [False, True])
+def test_virtual_signature_with_required_image(client: AssinafyClient, bulk: bool) -> None:
+    requests: list[httpx.Request] = []
+    assignment = {"id": "a", "document_id": "doc"}
+    replies = iter(
+        [assignment, assignment, [], [], "SignatureMissing", [], [] if bulk else assignment]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        data = next(replies)
+        if data == "SignatureMissing":
+            return httpx.Response(400, json={"status": 400, "code": data, "data": []})
+        return httpx.Response(200, json={"status": 200, "data": data})
+
+    client._http._transport = httpx.MockTransport(handler)
+    payload = {"signers": ["s"], "require_signature_image": True}
+    for _ in range(2):
+        assert client.assignments.create("doc", payload, idempotency_key="Doc-Key") == assignment
+    client.signers.verify_code("code", "123456")
+    client.signers.confirm_data("doc", "code", {"has_accepted_terms": True})
+
+    def sign() -> None:
+        if bulk:
+            client.signer_documents.sign_multiple(["doc"], "code")
+        else:
+            client.assignments.sign("doc", assignment["id"], [], "code")
+
+    with pytest.raises(ApiError) as exc:
+        sign()
+    assert exc.value.code == "SignatureMissing"
+    client.signers.upload_signature("code", b"signature")
+    sign()
+    assert len(requests) == 7
+    for request in requests[:2]:
+        assert request.headers["Idempotency-Key"] == "Doc-Key"
+        assert json.loads(request.content) == {
+            **payload,
+            "signers": [{"id": "s"}],
+            "method": "virtual",
+        }
+    for request in requests[2:]:
+        assert request.url.params["signer-access-code"] == "code"
+        assert "X-Api-Key" not in request.headers and "Idempotency-Key" not in request.headers
+    assert requests[5].url.path == "/v1/signature"
+    assert requests[5].content == b"signature"
+    assert requests[4].url == requests[6].url
+
+
+@pytest.mark.parametrize("flag", [True, False, None])
+def test_signature_image_requirement_on_creation_and_pricing(flag: bool | None) -> None:
+    seen: list[httpx.Request] = []
+    options = {"require_signature_image": flag}
+    envelope = {**envelope_payload(), **options}
+    with recording_client({"id": "created"}, seen) as client:
+        client.assignments.create("doc", {"signers": ["s"], **options})
+        client.envelopes.create(envelope)
+        client.envelopes.estimate_cost(envelope)
+        client.documents.create_from_template("tpl", [{"role_id": "r", "id": "s"}], options)
+        client.documents.estimate_cost_from_template(
+            "tpl", [{"role_id": "r"}], require_signature_image=flag
+        )
+    for request in seen:
+        body = json.loads(request.content)
+        assert body.get("require_signature_image") is flag
+        assert ("require_signature_image" in body) == (flag is not None)
+        assert "Idempotency-Key" not in request.headers
+
+
+@pytest.mark.parametrize("invalid", [0, 1, "true", []])
+def test_signature_image_requires_a_boolean_before_io(invalid: Any) -> None:
+    options = {"require_signature_image": invalid}
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        with pytest.raises(ValidationError, match="require_signature_image"):
+            client.assignments.create("doc", {"signers": ["s"], **options})
+        with pytest.raises(ValidationError, match="require_signature_image"):
+            client.envelopes.create({**envelope_payload(), **options})
+        with pytest.raises(ValidationError, match="require_signature_image"):
+            client.documents.create_from_template("tpl", [{"role_id": "r", "id": "s"}], options)
+        with pytest.raises(ValidationError, match="require_signature_image"):
+            client.documents.estimate_cost_from_template(
+                "tpl", [{"role_id": "r"}], require_signature_image=invalid
+            )
+    assert not seen
+
+
+@pytest.mark.parametrize("key", [None, "", "Case-Sensitive-Key", "two words"])
 def test_template_idempotency_header_preserves_body_and_legacy_arguments(
     client: AssinafyClient, key: str | None
 ) -> None:
@@ -323,59 +412,103 @@ def test_template_idempotency_header_preserves_body_and_legacy_arguments(
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("key", ["key\r\nX-Other: injected", "\x00", "\x7f", "não-ascii", 12])
-def test_template_idempotency_rejects_invalid_header_before_io(
-    client: AssinafyClient, key: Any
-) -> None:
+@pytest.mark.parametrize(
+    "key",
+    ["key\r\nX-Other: injected", "\x00", "\x7f", "não-ascii", 12, " leading", "trailing ", " "],
+)
+def test_idempotency_rejects_invalid_header_before_io(client: AssinafyClient, key: Any) -> None:
     client._http._transport = httpx.MockTransport(lambda request: pytest.fail("unexpected I/O"))
+    with pytest.raises(ValidationError, match="idempotency_key"):
+        client.assignments.create("doc", {"signers": ["s"]}, idempotency_key=key)
+    with pytest.raises(ValidationError, match="idempotency_key"):
+        client.envelopes.create(envelope_payload(), idempotency_key=key)
     with pytest.raises(ValidationError, match="idempotency_key"):
         client.documents.create_from_template(
             "template", [{"role_id": "role", "id": "signer"}], idempotency_key=key
         )
 
 
-def test_template_idempotency_conflict_is_not_retried(client: AssinafyClient) -> None:
+@pytest.mark.parametrize("operation", ["assignment", "template"])
+@pytest.mark.parametrize("status,code", [(409, "IdempotencyKeyInUse"), (429, "FreePlanEmailLimit")])
+def test_creation_refusal_is_not_retried(
+    client: AssinafyClient, operation: str, status: int, code: str
+) -> None:
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(409, json={"status": 409, "code": "IdempotencyKeyInUse"})
+        return httpx.Response(
+            status, json={"status": status, "code": code}, headers={"Retry-After": "45"}
+        )
 
     client._http._transport = httpx.MockTransport(handler)
     with pytest.raises(ApiError) as error:
-        client.documents.create_from_template(
-            "template", [{"role_id": "role", "id": "signer"}], idempotency_key="example-request"
-        )
-    assert error.value.status_code == 409
-    assert error.value.response_data["code"] == "IdempotencyKeyInUse"
+        if operation == "assignment":
+            client.assignments.create("doc", {"signers": ["s"]}, idempotency_key="example-request")
+        else:
+            client.documents.create_from_template(
+                "template", [{"role_id": "role", "id": "signer"}], idempotency_key="example-request"
+            )
+    assert error.value.status_code == status
+    assert error.value.code == error.value.response_data["code"] == code
+    assert error.value.retry_after == 45
     assert len(seen) == 1
 
 
 @pytest.mark.parametrize("workspace", [False, True])
-def test_signer_document_search_can_filter_envelope(
-    client: AssinafyClient, workspace: bool
-) -> None:
+def test_signer_search_filters_and_pagination(client: AssinafyClient, workspace: bool) -> None:
+    filters = {
+        "status": "pending_signature,certificated",
+        "method": "virtual",
+        "tags": "a,b",
+        "sort": "-name",
+    }
+    params = {**filters, "page": 2, "per_page": 5}
+
     def handler(request: httpx.Request) -> httpx.Response:
-        expected = {"search": "agreement", "envelope_id": "envelope"}
+        assert request.url.path == "/v1/signers/s/documents/search"
+        expected = {**filters, "search": "term", "envelope_id": "env", "page": "2", "per-page": "5"}
         if not workspace:
             expected["signer-access-code"] = "code"
         assert dict(request.url.params) == expected
         assert ("X-Api-Key" in request.headers) == workspace
-        return httpx.Response(200, json={"status": 200, "data": []})
+        return httpx.Response(
+            200, json={"status": 200, "data": []}, headers={"X-Pagination-Current-Page": "2"}
+        )
 
     client._http._transport = httpx.MockTransport(handler)
     if workspace:
-        assert client.signer_documents.search_as_workspace(
-            "signer", "agreement", envelope_id="envelope"
-        ) == {"data": []}
-        with pytest.raises(ValidationError):
-            client.signer_documents.search_as_workspace("signer", envelope_id="")
+        result = client.signer_documents.search_as_workspace(
+            "s", "term", envelope_id="env", params=params
+        )
     else:
-        assert client.signer_documents.search(
-            "signer", "code", "agreement", envelope_id="envelope"
-        ) == {"data": []}
-        with pytest.raises(ValidationError):
-            client.signer_documents.search("signer", "code", envelope_id="")
+        result = client.signer_documents.search(
+            "s", "code", "term", envelope_id="env", params=params
+        )
+    assert result == {"data": [], "meta": {"current_page": 2}}
+    assert params == {**filters, "page": 2, "per_page": 5}
+
+
+@pytest.mark.parametrize(
+    "key", ["signer_access_code", "signer-access-code", "search", "envelope_id"]
+)
+def test_signer_search_rejects_conflicting_params(client: AssinafyClient, key: str) -> None:
+    client._http._transport = httpx.MockTransport(lambda r: pytest.fail("unexpected I/O"))
+    with pytest.raises(ValidationError):
+        client.signer_documents.search_as_workspace(
+            "s", "term", envelope_id="env", params={key: "other"}
+        )
+    with pytest.raises(ValidationError):
+        client.signer_documents.search(
+            "s", "code", "term", envelope_id="env", params={key: "other"}
+        )
+
+
+def test_signer_search_rejects_empty_envelope(client: AssinafyClient) -> None:
+    with pytest.raises(ValidationError):
+        client.signer_documents.search_as_workspace("signer", envelope_id="")
+    with pytest.raises(ValidationError):
+        client.signer_documents.search("signer", "code", envelope_id="")
 
 
 def test_collect_choice_from_definition_to_signature(client: AssinafyClient) -> None:

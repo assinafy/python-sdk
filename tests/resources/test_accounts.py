@@ -319,6 +319,14 @@ def test_new_account_options_validate_path_ids_and_expansion() -> None:
                 operation(*args)
 
 
+def test_policy_can_disable_failed_invitation_email_alerts() -> None:
+    body = {"events": {"SignerEmailFailed": False}}
+    seen: list[httpx.Request] = []
+    with recording_client(body, seen) as client:
+        assert client.accounts.update_notification_policy(body) == body
+    assert json.loads(seen[0].content) == body
+
+
 def test_policy_accepts_empty_event_map_with_an_owner_setting() -> None:
     body = {"events": {}, "owners_receive_all": False}
 

@@ -20,6 +20,7 @@ PREFERENCES = {
     "DocumentProcessingFailed": True,
     "TemplateProcessingFailed": False,
     "SignerWhatsappFailed": True,
+    "SignerEmailFailed": True,
     "ContractRenewalNotice": True,
     "ContractExpiring": True,
     "ContractExpired": True,
@@ -160,7 +161,14 @@ def test_push_preferences_are_separate_and_preserve_unknown_response_keys() -> N
 
 @pytest.mark.parametrize(
     "preferences",
-    [[], {}, {"DocumentCancelled": False}, {"PlanLimitNear": False}, {"SignerViewed": 1}],
+    [
+        [],
+        {},
+        {"DocumentCancelled": False},
+        {"PlanLimitNear": False},
+        {"SignerEmailFailed": True},
+        {"SignerViewed": 1},
+    ],
 )
 def test_push_preference_input_validation(preferences: Any) -> None:
     resource, client = _resource(httpx.MockTransport(lambda r: pytest.fail("unexpected I/O")))
