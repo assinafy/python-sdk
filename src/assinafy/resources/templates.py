@@ -28,7 +28,8 @@ class TemplateResource(BaseResource):
         and ``search``. Filter by comma-separated ``tags`` (all IDs must match)
         or ``status`` (New, Uploading, Uploaded, Processing, Ready, Failed).
         Set ``sort`` to ``name`` or ``updated_at``. Prefix with - for descending
-        order (default ``-updated_at``).
+        order (default ``-updated_at``). ``expand="default_document_tags"`` adds
+        those tags to each row.
 
         Example response (``data`` envelope unwrapped, ``meta`` from
         ``x-pagination-*`` headers)::
@@ -53,7 +54,7 @@ class TemplateResource(BaseResource):
              ],
              "meta": {"current_page": 1, "per_page": 20, "total": 1, "last_page": 1}}
 
-        ``default_document_tags`` is omitted in lists; use :meth:`get` for it.
+        ``default_document_tags`` is omitted from lists without that expansion.
         Request body: none.
         """
         acc_id = self._account_id(account_id)

@@ -53,7 +53,8 @@ class ScheduledSendResource(BaseResource):
              "copy_receiver_ids": [], "reminder": "weekly", "require_scroll_to_end": true,
              "require_signature_image": true, "max_total_credits": 0}
 
-        Optional approvers and allow_handoff follow assignments.create().
+        Optional approvers, allow_handoff, hide_signers and hide_signer_count
+        follow assignments.create().
         Collect uses entries as documented by assignments.create(), but at
         least one signer is always required here. send_at is an ISO datetime
         (no offset means UTC) or integer Unix seconds. Each signer must be a
@@ -84,11 +85,12 @@ class ScheduledSendResource(BaseResource):
              "signers": [{"id": "signer-id"}],
              "documents": [{"id": "document-id", "signer_ids": ["signer-id"]}]}
 
-        Optional message, reminder, allow_handoff, max_total_credits, per-document expiration,
-        copies and collect entries follow envelopes.create(). Returns the
-        scheduled-send object documented on this class with type=envelope.
-        Requires the Envelopes feature, when scheduled and again when sent.
-        No Idempotency-Key is read: every call schedules a separate send.
+        Optional message, reminder, allow_handoff, hide_signers, hide_signer_count,
+        max_total_credits, per-document expiration, copies and collect entries
+        follow envelopes.create(). Returns the scheduled-send object documented
+        on this class with type=envelope. Requires the Envelopes feature, when
+        scheduled and again when sent. No Idempotency-Key is read: every call
+        schedules a separate send.
         """
         acc_id = self._account_id(account_id)
         send_at, request = _split_payload(payload)
@@ -141,7 +143,8 @@ class ScheduledSendResource(BaseResource):
         refusal leaves the send pending, without email or charges; cancel it to
         prevent its later execution. On a free plan whose daily signer email
         limit has no room, the API answers ``429`` with ``ApiError.code``
-        ``FreePlanEmailLimit`` and ``ApiError.retry_after`` seconds until it has;
+        ``FreePlanEmailLimit`` and ``ApiError.retry_after`` seconds until it has,
+        or ``FreePlanEmailLimitExceeded`` when it exceeds the whole daily limit;
         nothing is charged and the send stays pending. A lost response is
         ambiguous; list before deciding what to do. This method never retries
         automatically.

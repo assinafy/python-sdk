@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import builtins
 import mimetypes
+import re
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from ..errors import ValidationError
 from ..types import DOCUMENT_RETENTION_PERIODS, NOTIFICATION_POLICY_CODES, DocumentRetentionPeriod
 from ..utils import (
     clean_params,
+    idempotency_headers,
     load_file_source,
     normalize_expand,
     stats_params,
@@ -21,6 +23,7 @@ from ..utils import (
 from .base import BaseResource
 
 _NOTIFICATION_SENDERS = frozenset({"User", "Account"})
+_BRAND_COLORS = ("primary_color", "secondary_color")
 _ACCOUNT_EXPANSIONS = frozenset({"signing_features"})
 _ADDRESS_FIELDS = frozenset(
     {"line1", "line2", "house_number", "neighborhood", "city", "state", "postal_code"}
@@ -66,11 +69,20 @@ class AccountResource(BaseResource):
         """
         return self._call_plain_list("Failed to list accounts", lambda: self._http.get("accounts"))
 
-    def create(self, name: str, notification_sender_type: str | None = None) -> dict[str, Any]:
+    def create(
+        self,
+        name: str,
+        notification_sender_type: str | None = None,
+        *,
+        primary_color: str | None = None,
+        secondary_color: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         """``POST /accounts`` — create a workspace.
 
         Sends ``{"name": "Acme"}`` and, when provided,
-        ``notification_sender_type``: who signers see as the sender of this
+        ``primary_color``, ``secondary_color`` (six hexadecimal digits without
+        ``#``) and ``notification_sender_type``: who signers see as the sender of this
         workspace's notifications. ``"User"`` (the default) shows the document
         owner's name; ``"Account"`` shows the workspace's name. It can also be
         set later with :meth:`update`. The authenticated user owns the new
@@ -78,6 +90,16 @@ class AccountResource(BaseResource):
         paid subscription or an active contract; otherwise the API answers
         ``403`` with code ``FreeWorkspaceLimit``. Returns the complete account
         payload documented on :class:`AccountResource`.
+
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the workspace already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running.
+
+        Example request body (JSON)::
+
+            {"name": "Acme Inc.", "primary_color": "aabbcc",
+             "secondary_color": "112233", "notification_sender_type": "User"}
 
         Example response (``data`` envelope unwrapped)::
 
@@ -90,8 +112,13 @@ class AccountResource(BaseResource):
         if notification_sender_type is not None:
             _validate_notification_sender(notification_sender_type)
             body["notification_sender_type"] = notification_sender_type
+        colors = {"primary_color": primary_color, "secondary_color": secondary_color}
+        _validate_brand_colors(colors)
+        body.update(clean_params(colors))
+        headers = idempotency_headers(idempotency_key)
         return self._call_dict(
-            "Failed to create account", lambda: self._http.post("accounts", json=body)
+            "Failed to create account",
+            lambda: self._http.post("accounts", json=body, headers=headers),
         )
 
     def get(
@@ -266,6 +293,9 @@ class AccountResource(BaseResource):
 
             [{"id": "origin-id", "origin": "https://app.example.com",
               "created_at": "2026-11-04T12:05:00Z"}]
+
+        :meth:`add_embed_origin` and :meth:`update_embed_origin` also return
+        ``"resource": "account_embed_origin"``.
         """
         acc_id = self._account_id(account_id)
         return self._call_plain_list(
@@ -339,8 +369,11 @@ class AccountResource(BaseResource):
     ) -> dict[str, Any]:
         """``PUT /accounts/{account_id}`` — update workspace settings.
 
-        Send any subset of ``{"name": "Acme Inc.", "notification_sender_type": "User",
-        "require_mfa": false}``. Only an owner who has enabled two-factor authentication
+        Send any subset of ``{"name": "Acme Inc.", "primary_color": "aabbcc",
+        "secondary_color": null, "notification_sender_type": "User",
+        "require_mfa": false}``. Colors are six hexadecimal digits without ``#``;
+        an explicit ``None`` is sent as null, and other ``None`` values are
+        omitted. Only an owner who has enabled two-factor authentication
         can require it for members (409 OwnerMfaRequired otherwise). This policy applies
         to dashboard and first-party app logins. API keys and third-party OAuth tokens
         are unaffected.
@@ -356,12 +389,13 @@ class AccountResource(BaseResource):
         """
         if not isinstance(body, dict):
             raise ValidationError("Account update must be a mapping")
-        unknown = body.keys() - {"name", "notification_sender_type", "require_mfa"}
+        unknown = body.keys() - {"name", "notification_sender_type", "require_mfa", *_BRAND_COLORS}
         if unknown:
             raise ValidationError(f"Unknown account fields: {', '.join(sorted(unknown))}")
-        body = clean_params(body)
+        body = {k: v for k, v in body.items() if v is not None or k in _BRAND_COLORS}
         if not body:
             raise ValidationError("At least one account field is required")
+        _validate_brand_colors(body)
         if "require_mfa" in body and not isinstance(body["require_mfa"], bool):
             raise ValidationError("require_mfa must be boolean")
         if "name" in body:
@@ -615,6 +649,15 @@ def _customer_payload(payload: Any, fields: frozenset[str], label: str) -> dict[
 def _validate_notification_sender(value: Any) -> None:
     if not isinstance(value, str) or value not in _NOTIFICATION_SENDERS:
         raise ValidationError('notification_sender_type must be "User" or "Account"')
+
+
+def _validate_brand_colors(body: dict[str, Any]) -> None:
+    for key in _BRAND_COLORS:
+        color = body.get(key)
+        if color is not None and (
+            not isinstance(color, str) or not re.fullmatch(r"[0-9a-fA-F]{6}", color)
+        ):
+            raise ValidationError(f"{key} must be a 6-character hex value without #")
 
 
 def _validate_embed_origin(origin: Any) -> None:

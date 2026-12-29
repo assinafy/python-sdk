@@ -912,3 +912,222 @@ def test_invalid_workflow_inputs_before_io(client: AssinafyClient) -> None:
                     **change,
                 },
             )
+
+
+HIDDEN = {"hide_signers": True, "hide_signer_count": True}
+
+
+def _hidden_calls(
+    client: AssinafyClient, options: dict[str, Any], method: str = "Email"
+) -> list[Any]:
+    signer = {"id": "s", "verification_method": method}
+    role = {"role_id": "r", "id": "s", "verification_method": method}
+    envelope = {**envelope_payload(), "signers": [{**signer, "id": "signer"}], **options}
+    assignment = {"signers": [signer], **options}
+    send_at = {"send_at": "2099-01-01T12:00:00Z"}
+    return [
+        lambda: client.assignments.create("doc", assignment),
+        lambda: client.assignments.estimate_cost("doc", assignment),
+        lambda: client.scheduled_sends.create_assignment("doc", {**assignment, **send_at}),
+        lambda: client.envelopes.create(envelope),
+        lambda: client.envelopes.estimate_cost(envelope),
+        lambda: client.scheduled_sends.create_envelope({**envelope, **send_at}),
+        lambda: client.documents.create_from_template("tpl", [role], options),
+        lambda: client.documents.estimate_cost_from_template("tpl", [role], options=options),
+    ]
+
+
+def test_hidden_signers_are_sent_on_every_creation_and_estimate() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "created"}, seen) as client:
+        for call in _hidden_calls(client, HIDDEN):
+            call()
+        for call in _hidden_calls(client, {"hide_signers": None, "hide_signer_count": None}):
+            call()
+    bodies = [json.loads(request.content) for request in seen]
+    assert len(bodies) == 16
+    assert all(HIDDEN.items() <= body.items() for body in bodies[:8])
+    assert not any(HIDDEN.keys() & body.keys() for body in bodies[8:])
+
+
+@pytest.mark.parametrize(
+    "options,method,message",
+    [
+        ({"hide_signers": 1}, "Email", "hide_signers"),
+        ({"hide_signers": True, "hide_signer_count": "true"}, "Email", "hide_signer_count"),
+        ({"hide_signer_count": True}, "Email", "requires hide_signers"),
+        ({"hide_signers": False, "hide_signer_count": True}, "Email", "requires hide_signers"),
+        ({"hide_signers": True}, "DigitalCertificate", "DigitalCertificate"),
+    ],
+)
+def test_hidden_signer_rules_fail_before_io(
+    options: dict[str, Any], method: str, message: str
+) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        # Only the server knows which template roles sign.
+        calls = _hidden_calls(client, options, method)
+        for call in calls[:6] if method == "DigitalCertificate" else calls:
+            with pytest.raises(ValidationError, match=message):
+                call()
+    assert not seen
+
+
+def _collect(**overrides: Any) -> dict[str, Any]:
+    settings = {"left": 1, "top": 1, "width": 10, "height": 10, "fontSize": 12}
+    field = {"signer_id": "s", "field_id": "f", "display_settings": settings, **overrides}
+    return {"method": "collect", "entries": [{"page_id": "p", "fields": [field]}]}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"field_name": "Job title", "field_required": False},
+        {"field_name": None, "field_required": None},
+        {"field_name": "x" * 255},
+    ],
+)
+def test_collect_field_overrides_are_sent(overrides: dict[str, Any]) -> None:
+    seen: list[httpx.Request] = []
+    body = _collect(**overrides)
+    with recording_client({"id": "a"}, seen) as client:
+        client.assignments.create("doc", body)
+        client.assignments.estimate_cost("doc", {**body, "signers": ["s"]})
+    for request in seen:
+        assert json.loads(request.content)["entries"] == body["entries"]
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"field_name": 5}, {"field_name": "x" * 256}, {"field_required": 1}]
+)
+def test_collect_field_overrides_are_validated(overrides: dict[str, Any]) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        with pytest.raises(ValidationError, match=next(iter(overrides))):
+            client.assignments.create("doc", _collect(**overrides))
+        with pytest.raises(ValidationError, match=next(iter(overrides))):
+            client.assignments.estimate_cost("doc", {**_collect(**overrides), "signers": ["s"]})
+    assert not seen
+
+
+def test_estimate_forwards_loose_entries_and_ignored_copy_receiver_methods() -> None:
+    seen: list[httpx.Request] = []
+    entries = [{"page_id": "p"}, {"fields": ["loose"]}]
+    copy = {"role_id": "copy", "id": "c", "verification_method": "DigitalCertificate"}
+    with recording_client({"id": "x"}, seen) as client:
+        client.assignments.estimate_cost(
+            "doc", {"method": "collect", "signers": ["s"], "entries": entries}
+        )
+        client.documents.create_from_template(
+            "tpl", [{"role_id": "r", "id": "s"}, copy], {"hide_signers": True}
+        )
+    assert json.loads(seen[0].content)["entries"] == entries
+    assert json.loads(seen[1].content)["signers"][1] == copy
+
+
+def _keyed_creates(client: AssinafyClient, key: Any) -> dict[str, Any]:
+    signer = {"full_name": "Example", "email": "signer@example.com"}
+    return {
+        "/v1/accounts": lambda: client.accounts.create("Acme", idempotency_key=key),
+        "/v1/accounts/acc/documents": lambda: client.documents.upload(
+            {"buffer": b"%PDF-1.4", "file_name": "a.pdf"}, idempotency_key=key
+        ),
+        "/v1/accounts/acc/fields": lambda: client.fields.create(
+            {"name": "Title", "type": "text"}, idempotency_key=key
+        ),
+        "/v1/accounts/acc/signers": lambda: client.signers.create(signer, idempotency_key=key),
+        "/v1/accounts/acc/tags": lambda: client.tags.create({"name": "Tag"}, idempotency_key=key),
+        "/v1/accounts/acc/teams": lambda: client.teams.create(
+            {"name": "Legal", "visibility": None}, idempotency_key=key
+        ),
+    }
+
+
+@pytest.mark.parametrize("key", ["Create-Key", None])
+def test_resource_creation_sends_the_idempotency_header(key: str | None) -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "created"}, seen) as client:
+        calls = _keyed_creates(client, key)
+        for call in calls.values():
+            call()
+    assert [request.url.path for request in seen] == list(calls)
+    for request in seen:
+        assert request.headers.get("Idempotency-Key") == key
+        assert request.headers["X-Api-Key"] == "key"
+    assert seen[1].headers["Content-Type"].startswith("multipart/form-data; boundary=")
+    assert json.loads(seen[5].content) == {"name": "Legal"}
+
+
+def test_resource_creation_rejects_an_invalid_key_before_io() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({}, seen) as client:
+        for call in _keyed_creates(client, " padded").values():
+            with pytest.raises(ValidationError, match="idempotency_key"):
+                call()
+    assert not seen
+
+
+def test_template_estimate_takes_the_creation_arguments() -> None:
+    seen: list[httpx.Request] = []
+    roles = [{"role_id": "r", "email": "signer@example.com", "name": "Example", "step": 1}]
+    options = {
+        "name": "Example.pdf",
+        "tags": ["Contracts"],
+        "max_total_credits": 2,
+        "editor_fields": [
+            {"field_id": "a", "value": "text"},
+            {"field_id": "b", "value": 1.5},
+            {"field_id": "c", "value": True},
+        ],
+    }
+    with recording_client({"id": "created"}, seen) as client:
+        client.documents.create_from_template("tpl", roles, options)
+        client.documents.estimate_cost_from_template("tpl", roles, options=options)
+        client.documents.estimate_cost_from_template(
+            "tpl",
+            [{"role_id": "r"}],
+            require_signature_image=False,
+            options={"require_signature_image": True},
+        )
+    assert json.loads(seen[0].content) == json.loads(seen[1].content)
+    assert json.loads(seen[0].content) == {**options, "signers": roles}
+    assert json.loads(seen[2].content)["require_signature_image"] is False
+
+
+@pytest.mark.parametrize("value", ["", False, None, [], {}, float("nan"), float("inf")])
+def test_editor_field_values_are_validated(value: Any) -> None:
+    seen: list[httpx.Request] = []
+    options = {"editor_fields": [{"field_id": "a", "value": value}]}
+    with recording_client({}, seen) as client:
+        with pytest.raises(ValidationError, match="editor_fields"):
+            client.documents.create_from_template("tpl", [{"role_id": "r", "id": "s"}], options)
+    assert not seen
+
+
+def test_signer_update_cancels_previous_links() -> None:
+    seen: list[httpx.Request] = []
+    body = {"email": "new@example.com", "cancel_previous_links": True}
+    with recording_client({"id": "s"}, seen) as client:
+        client.signers.update("s", body)
+        for invalid in (1, "true"):
+            with pytest.raises(ValidationError, match="cancel_previous_links"):
+                client.signers.update("s", {"cancel_previous_links": invalid})
+        with pytest.raises(ValidationError, match="Unknown signer fields"):
+            client.signers.create({"full_name": "Example", "cancel_previous_links": True})
+    assert [json.loads(request.content) for request in seen] == [body]
+
+
+def test_account_brand_colors() -> None:
+    seen: list[httpx.Request] = []
+    with recording_client({"id": "acc"}, seen) as client:
+        client.accounts.create("Acme", primary_color="aabbcc")
+        client.accounts.update({"primary_color": None, "secondary_color": "112233", "name": None})
+        for invalid in ("#aabbcc", "red", "", 112233, "aabbcc\n"):
+            with pytest.raises(ValidationError, match="primary_color"):
+                client.accounts.update({"primary_color": invalid})
+            with pytest.raises(ValidationError, match="primary_color"):
+                client.accounts.create("Acme", primary_color=invalid)  # type: ignore[arg-type]
+    assert [json.loads(request.content) for request in seen] == [
+        {"name": "Acme", "primary_color": "aabbcc"},
+        {"primary_color": None, "secondary_color": "112233"},
+    ]

@@ -211,7 +211,9 @@ class WebhookResource(BaseResource):
         ``params`` accepts ``event`` (an event-type name), ``delivered``
         (Python ``True``/``False``, sent as the documented ``true``/``false``
         strings), ``endpoint_id`` (restrict to one endpoint), ``from`` / ``to``
-        (Unix-second timestamps), and standard pagination keys (``page``,
+        (Unix-second timestamps, both inclusive), ``sort`` (``created_at`` or
+        ``delivered``; prefix with ``-`` for descending, default
+        ``-created_at``) and standard pagination keys (``page``,
         ``per_page``, sent as ``per-page``). Returns
         ``{"data": [...], "meta": {...}}``. ``per-page`` is 20 by default and
         at most 50; a larger value answers 50. OAuth requires ``documents:read``.

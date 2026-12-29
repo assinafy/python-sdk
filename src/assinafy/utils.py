@@ -276,6 +276,9 @@ def build_signer_payload(payload: dict[str, Any], require_full_name: bool) -> di
     if not isinstance(payload, dict):
         raise ValidationError("Signer payload must be a mapping")
     allowed = {"full_name", "email", "whatsapp_phone_number", "government_id"}
+    if not require_full_name:
+        allowed.add("cancel_previous_links")
+        validate_optional_bool(payload.get("cancel_previous_links"), "cancel_previous_links")
     unknown = payload.keys() - allowed
     if unknown:
         raise ValidationError(f"Unknown signer fields: {', '.join(sorted(unknown))}")
@@ -396,6 +399,18 @@ def validate_signer_capacity(value: Any) -> None:
     """Check a certificate capacity. Omission or null means plain signing."""
     if value is not None and (not isinstance(value, str) or value not in SIGNER_CAPACITIES):
         raise ValidationError("Invalid signer sign_as capacity")
+
+
+def validate_hidden_signers(payload: dict[str, Any], signers: list[dict[str, Any]]) -> None:
+    """Check ``hide_signers``/``hide_signer_count`` against each other and the signers."""
+    for flag in ("hide_signers", "hide_signer_count"):
+        validate_optional_bool(payload.get(flag), flag)
+    if payload.get("hide_signer_count") and not payload.get("hide_signers"):
+        raise ValidationError("hide_signer_count requires hide_signers")
+    if payload.get("hide_signers") and any(
+        signer.get("verification_method") == "DigitalCertificate" for signer in signers
+    ):
+        raise ValidationError("hide_signers cannot be used with DigitalCertificate signers")
 
 
 def validate_reminder(value: Any) -> None:

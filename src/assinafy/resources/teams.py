@@ -5,7 +5,7 @@ from typing import Any
 
 from ..errors import ValidationError
 from ..types import TEAM_VISIBILITIES
-from ..utils import build_team_target
+from ..utils import build_team_target, clean_params, idempotency_headers
 from .base import BaseResource
 
 
@@ -58,7 +58,13 @@ class TeamResource(BaseResource):
         path = self._path(account_id)
         return self._call_plain_list("Failed to list teams", lambda: self._http.get(path))
 
-    def create(self, payload: dict[str, Any], account_id: str | None = None) -> dict[str, Any]:
+    def create(
+        self,
+        payload: dict[str, Any],
+        account_id: str | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/teams`` — create a team (owners only).
 
         ``name`` is required (at most 64 characters). ``visibility`` is
@@ -66,6 +72,12 @@ class TeamResource(BaseResource):
         (each record is seen by its sender only, and by owners). A plan
         without Teams answers 403 with code ``PlanRestricted``. Requires
         ``teams:write`` for OAuth applications.
+
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the team already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running. OAuth
+        tokens need the matching read scope for this.
 
         Example request body (JSON)::
 
@@ -78,8 +90,11 @@ class TeamResource(BaseResource):
              "updated_at": "2026-12-10T12:00:00Z"}
         """
         body = _team_payload(payload, require_name=True)
+        headers = idempotency_headers(idempotency_key)
         path = self._path(account_id)
-        return self._call_dict("Failed to create team", lambda: self._http.post(path, json=body))
+        return self._call_dict(
+            "Failed to create team", lambda: self._http.post(path, json=body, headers=headers)
+        )
 
     def update(
         self, team_id: str, payload: dict[str, Any], account_id: str | None = None
@@ -307,10 +322,11 @@ def _team_payload(payload: Any, *, require_name: bool) -> dict[str, Any]:
     elif require_name:
         raise ValidationError("Team name is required")
     visibility = payload.get("visibility")
-    if "visibility" in payload and (
+    if visibility is not None and (
         not isinstance(visibility, str) or visibility not in TEAM_VISIBILITIES
     ):
         raise ValidationError("Team visibility must be 'team' or 'sender'")
-    if not payload:
+    body = clean_params(payload)
+    if not body:
         raise ValidationError("At least one team field is required")
-    return dict(payload)
+    return body

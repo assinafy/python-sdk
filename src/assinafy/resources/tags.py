@@ -5,7 +5,13 @@ import re
 from typing import Any
 
 from ..errors import ValidationError
-from ..utils import QUERY_PARAM_ALIASES, clean_params, normalize_expand, validate_tag_name
+from ..utils import (
+    QUERY_PARAM_ALIASES,
+    clean_params,
+    idempotency_headers,
+    normalize_expand,
+    validate_tag_name,
+)
 from .base import BaseResource
 
 _HEX_COLOR_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
@@ -42,7 +48,10 @@ class TagResource(BaseResource):
     ) -> dict[str, Any]:
         """``GET /accounts/{account_id}/tags`` — list workspace tags.
 
-        ``params`` accepts ``search`` and ``expand`` (see :class:`TagResource`). Other keys are
+        ``params`` accepts ``search``, ``expand`` (see :class:`TagResource`),
+        ``sort`` (``name``, the default, ``created_at`` or ``updated_at``; prefix
+        with ``-`` for descending), ``page`` and ``per_page`` (sent as
+        ``per-page``; 20 by default, at most 50). Other keys are
         forwarded for compatibility with deployments that implement the API's
         global list-query options. Returns ``{"data": [...], "meta": {...}}``
         when the API returns pagination headers.
@@ -76,13 +85,20 @@ class TagResource(BaseResource):
         account_id: str | None = None,
         *,
         expand: str | builtins.list[str] | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/tags`` — create a workspace tag.
 
         ``payload`` requires ``name`` (maximum 64 characters) and may include
         ``color`` as a 6-character hex value, with or without a leading ``#``.
-        Names are unique per workspace, case-insensitively; a collision answers
-        ``409``.
+        Names are unique per workspace, ignoring case and accents; a collision
+        answers ``409``.
+
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the tag already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running. OAuth
+        tokens need the matching read scope for this.
 
         Optional query: ``expand`` as described on :class:`TagResource`.
 
@@ -99,9 +115,12 @@ class TagResource(BaseResource):
         acc_id = self._account_id(account_id)
         body = _build_tag_payload(payload, require_name=True)
         query = tag_query(expand)
+        headers = idempotency_headers(idempotency_key)
         return self._call_dict(
             "Failed to create tag",
-            lambda: self._http.post(f"accounts/{acc_id}/tags", json=body, params=query),
+            lambda: self._http.post(
+                f"accounts/{acc_id}/tags", json=body, params=query, headers=headers
+            ),
         )
 
     def update(

@@ -109,7 +109,7 @@ class TestCreateFromTemplate:
                 "tpl-1", [{"role_id": "role-1", "id": "signer-1"}], {"typo": True}
             )
         with pytest.raises(ValidationError, match="Unknown template signer fields"):
-            resource.estimate_cost_from_template("tpl-1", [{"role_id": "role-1", "id": "signer-1"}])
+            resource.estimate_cost_from_template("tpl-1", [{"role_id": "role-1", "typo": "x"}])
         with pytest.raises(ValidationError, match="verification_method"):
             resource.estimate_cost_from_template(
                 "tpl-1", [{"role_id": "role-1", "verification_method": "SMS"}]

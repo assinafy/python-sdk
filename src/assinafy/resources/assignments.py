@@ -16,6 +16,7 @@ from ..utils import (
     validate_credit_ceiling,
     validate_decline_reason,
     validate_expiration,
+    validate_hidden_signers,
     validate_optional_bool,
     validate_reminder,
     validate_signer_capacity,
@@ -35,7 +36,16 @@ _SIGNER_REFERENCE_FIELDS = frozenset(
     }
 )
 _ESTIMATE_FIELDS = frozenset(
-    {"method", "signers", "signer_ids", "entries", "allow_handoff", "approvers"}
+    {
+        "method",
+        "signers",
+        "signer_ids",
+        "entries",
+        "allow_handoff",
+        "approvers",
+        "hide_signers",
+        "hide_signer_count",
+    }
 )
 _ASSIGNMENT_FIELDS = _ESTIMATE_FIELDS | frozenset(
     {
@@ -128,6 +138,8 @@ def build_assignment_payload(
             "require_scroll_to_end": payload.get("require_scroll_to_end"),
             "require_signature_image": payload.get("require_signature_image"),
             "allow_handoff": payload.get("allow_handoff"),
+            "hide_signers": payload.get("hide_signers"),
+            "hide_signer_count": payload.get("hide_signer_count"),
             "entries": entries,
             "max_total_credits": payload.get("max_total_credits"),
         }
@@ -145,6 +157,9 @@ def build_assignment_payload(
             normalised, entries if method == "collect" else None, allow_signers_without_id
         )
         body["signers"] = normalised
+    validate_hidden_signers(payload, body.get("signers", []))
+    if entries is not None:
+        _validate_field_overrides(entries)
     if entries is not None and not allow_signers_without_id:
         _validate_collect_entries(entries)
         if method == "collect":
@@ -244,6 +259,18 @@ def _validate_signers(
         raise ValidationError("Each signing capacity requires a field")
 
 
+def _validate_field_overrides(entries: list[dict[str, Any]]) -> None:
+    for entry in entries:
+        fields = entry.get("fields")
+        for field in fields if isinstance(fields, list) else []:
+            if not isinstance(field, dict):
+                continue
+            name = field.get("field_name")
+            if name is not None and (not isinstance(name, str) or len(name) > 255):
+                raise ValidationError("field_name must be text of at most 255 characters")
+            validate_optional_bool(field.get("field_required"), "field_required")
+
+
 def _validate_collect_entries(entries: list[dict[str, Any]]) -> None:
     for entry in entries:
         if entry.keys() - {"page_id", "fields"}:
@@ -259,6 +286,8 @@ def _validate_collect_entries(entries: list[dict[str, Any]]) -> None:
                 "field_id",
                 "sign_as",
                 "display_settings",
+                "field_name",
+                "field_required",
             }:
                 raise ValidationError("Invalid collect field attributes")
             for key in ("signer_id", "field_id"):
@@ -390,6 +419,7 @@ class AssignmentResource(BaseResource):
                                "email": "signer@example.com"},
                     "field": {"id": "field-id", "name": "Signature",
                               "type": "signature"},
+                    "field_name": null,
                     "display_settings": {"left": 69, "top": 282, "width": 421,
                                          "height": 45.86, "fontFamily": "Arial",
                                          "fontSize": 18,
@@ -403,7 +433,10 @@ class AssignmentResource(BaseResource):
 
     ``copy_receivers`` reports the signers requested as ``copy_receiver_ids``;
     its entries are objects whose fields the OpenAPI document does not
-    define. Virtual/legacy items may return an empty
+    define. ``field_name`` on an item is the name this document gave the field,
+    or null for the definition's own. ``signer`` and ``field`` can be null.
+    ``hide_signers`` and ``hide_signer_count`` appear, as true, only on an
+    assignment sent with them. Virtual/legacy items may return an empty
     or non-object ``display_settings`` value; collect items use the object shown.
     Embedded signers have ``embedded: true`` and ``url: null`` in
     ``signing_urls``; mint a fresh iframe URL with :meth:`create_embed_session`.
@@ -496,29 +529,30 @@ class AssignmentResource(BaseResource):
         ``payload`` may contain ``method`` (``virtual``/``collect``),
         ``signers``, ``signer_ids`` (legacy alias), ``message``, ``expires_at``,
         ``copy_receiver_ids``, ``reminder``, ``max_total_credits``, ``approvers``,
-        ``allow_handoff``, ``require_scroll_to_end``, ``require_signature_image``
-        and (collect only) ``entries``. ``copy_receiver_ids`` lists the workspace
-        signers who receive a copy of the signed document; an empty or unknown
-        ID answers ``400``. The legacy key ``copy_receivers`` is accepted and
-        sent as ``copy_receiver_ids``; sending both is refused before the
-        request. ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none):
-        automatic e-mail reminders to each Email-notified signer who has not
-        signed, at most 5 per signer, charged as a manual e-mail reminder. It
-        is set on creation only and needs a plan with automatic reminders
-        (``403`` ``PlanRestricted`` otherwise, the free plan included); any
-        other value is refused before the request (the API answers ``400``).
-        ``max_total_credits`` is a finite nonnegative number (numeric text is
-        accepted); pass the last estimate's ``total_credits`` to cap spending.
-        A higher cost returns HTTP 409 ``CreditCeilingExceeded`` without charges.
-        A document takes one assignment. Pass a unique, case-sensitive
-        ``idempotency_key`` for the ``Idempotency-Key`` header. Repeating it on
-        the same document returns the current assignment regardless of changes
-        to the body, without another invitation or charge. The key never expires.
-        HTTP 409 ``IdempotencyKeyInUse`` means the first request is still running.
-        Use printable ASCII without leading or trailing spaces for the key.
-        The SDK never retries automatically. An empty key or an OAuth token
-        without ``documents:read`` disables replay. Without a usable key, read
-        the document after a lost response before deciding whether to retry.
+        ``allow_handoff``, ``require_scroll_to_end``, ``require_signature_image``,
+        ``hide_signers``, ``hide_signer_count`` and (collect only) ``entries``.
+        ``copy_receiver_ids`` lists the workspace signers who receive a copy of
+        the signed document; an empty or unknown ID answers ``400``. The legacy
+        key ``copy_receivers`` is accepted and sent as ``copy_receiver_ids``;
+        sending both is refused before the request. ``reminder`` is ``"daily"``,
+        ``"weekly"`` or ``None`` (none): automatic e-mail reminders to each
+        Email-notified signer who has not signed, at most 5 per signer, charged
+        as a manual e-mail reminder. It is set on creation only and needs a plan
+        with automatic reminders (``403`` ``PlanRestricted`` otherwise, the free
+        plan included); any other value is refused before the request (the API
+        answers ``400``). ``max_total_credits`` is a finite nonnegative number
+        (numeric text is accepted); pass the last estimate's ``total_credits``
+        to cap spending. A higher cost returns HTTP 409
+        ``CreditCeilingExceeded`` without charges. A document takes one
+        assignment. Pass a unique, case-sensitive ``idempotency_key`` for the
+        ``Idempotency-Key`` header. Repeating it on the same document returns
+        the current assignment regardless of changes to the body, without
+        another invitation or charge. The key never expires. HTTP 409
+        ``IdempotencyKeyInUse`` means the first request is still running. Use
+        printable ASCII without leading or trailing spaces for the key. The SDK
+        never retries automatically. An empty key or an OAuth token without
+        ``documents:read`` disables replay. Without a usable key, read the
+        document after a lost response before deciding whether to retry.
 
         Each ``signers`` entry may carry ``verification_method``, ``notification_methods`` and a
         ``step`` (sequential signing order), and boolean ``embedded``. Embedded
@@ -541,6 +575,17 @@ class AssignmentResource(BaseResource):
         Approval does not replace a signature. Set ``allow_handoff`` to true to let
         a verified Email or Whatsapp signer transfer once at the original channel
         price (paid plans only, default false). See ``signers.workflow()``.
+
+        On paid plans ``hide_signers`` hides the signers from each other: what a
+        signer's code reads, their messages and their certified copy name no
+        other signer, approver or copy receiver. The sender is still named and
+        the document's own text does not change. Approvers and copy receivers
+        still get the whole document, and the document's followers are told who
+        declined, even when one of them is a signer. ``hide_signer_count`` also
+        hides how many there are and requires ``hide_signers``. Neither works
+        with a ``DigitalCertificate`` signer. The assignment then carries
+        ``"hide_signers": true`` and ``"hide_signer_count": true``; without the
+        option its key is absent.
 
         Set ``require_scroll_to_end`` to true to require a scroll declaration
         before signing. Set ``require_signature_image`` to true to require a
@@ -571,15 +616,14 @@ class AssignmentResource(BaseResource):
         held to its signer limit (``403`` ``FreePlanSignerLimit``). On the free plan, ``429``
         ``FreePlanEmailLimit`` means the invitations do not fit the daily
         signer e-mail limit now (``ApiError.retry_after`` gives the seconds
-        until they do; more invitations than the whole daily limit answer
-        ``429`` without a code), and ``503`` means the limit could not be
-        checked: nothing is kept or charged in either case. ``expires_at``
-        accepts an ISO 8601
-        timestamp (a missing offset means UTC) or a date (23:59 UTC that day).
-        Numeric values/text are Unix seconds; fractions are dropped by the API.
-        None, zero and empty text mean no expiration. The server requires a
-        nonzero expiration at least one hour in the future and no later than
-        ``2106-02-07T06:28:15Z``.
+        until they do), ``429`` ``FreePlanEmailLimitExceeded`` that they are more
+        than the whole daily limit (send to fewer signers, don't retry), and
+        ``503`` means the limit could not be checked: nothing is kept or charged
+        in either case. ``expires_at`` accepts an ISO 8601 timestamp (a missing
+        offset means UTC) or a date (23:59 UTC that day). Numeric values/text
+        are Unix seconds; fractions are dropped by the API. None, zero and empty
+        text mean no expiration. The server requires a nonzero expiration at
+        least one hour in the future and no later than ``2106-02-07T06:28:15Z``.
 
         Example request body (JSON)::
 
@@ -605,6 +649,7 @@ class AssignmentResource(BaseResource):
                 "page_id": "page-id",
                 "fields": [{
                   "signer_id": "signer-id", "field_id": "field-id",
+                  "field_name": "Job title", "field_required": false,
                   "display_settings": {
                     "left": 69, "top": 282, "width": 421, "height": 45.86,
                     "fontSize": 18, "fontFamily": "Arial",
@@ -617,7 +662,11 @@ class AssignmentResource(BaseResource):
         ``left``, ``top``, ``width``, ``height``, and ``fontSize`` are required
         150-DPI page-image pixel values; width/height/font size must be positive,
         coordinates non-negative, and the rectangle must stay within the page.
-        ``fontFamily`` and ``backgroundColor`` are optional. Local validation
+        ``fontFamily`` and ``backgroundColor`` are optional.
+        ``field_name`` (at most 255 characters, without HTML) and
+        ``field_required`` replace the definition's name and required flag on
+        this document only. Omit them, or send null, to use the definition's.
+        They do not apply to signature, initial and signatureDate fields. Local validation
         checks geometry and field keys; page bounds require the dimensions from
         ``documents.get()`` and must be checked by the caller.
         ``signers`` is optional for ``collect``: the signers are the field
@@ -676,7 +725,8 @@ class AssignmentResource(BaseResource):
 
         Prices an assignment without creating it; OAuth applications need
         ``documents:write``. The published body accepts optional ``method``,
-        ``entries``, ``approvers`` and ``allow_handoff`` as on :meth:`create`, and signer
+        ``entries``, ``approvers``, ``allow_handoff``, ``hide_signers`` and
+        ``hide_signer_count`` as on :meth:`create`, and signer
         pricing descriptors containing ``verification_method`` and
         ``notification_methods``, plus optional ``sign_as``, ``id``, ``step``
         and ``embedded``. Pass the same signer list as :meth:`create` to price
@@ -685,9 +735,9 @@ class AssignmentResource(BaseResource):
         The document marks ``signers`` required only
         for ``virtual``, but the API prices per signer in both modes and
         rejects a signer-less estimate with ``400``, so the SDK requires at
-        least one signer locally. Collect estimate ``entries`` are objects with no
-        published member schema, so their keys are forwarded; the placement
-        checks here cover only fields belonging to dual-capacity contacts.
+        least one signer locally. ``entries`` do not change the price and are
+        needed only when a contact is listed twice. Placement is checked here
+        only for those contacts, ``field_name`` and ``field_required`` for all.
         Pricing permits partial step numbering, but each ``DigitalCertificate``
         signer still needs a separate step and ``method="virtual"``. A collect
         estimate raises :class:`~assinafy.errors.ValidationError` with
@@ -733,10 +783,19 @@ class AssignmentResource(BaseResource):
     def preview_replacement(self, document_id: str, signer_id: str) -> dict[str, Any]:
         """``GET /documents/{document_id}/signers/{signer_id}/replacement`` — no body.
 
-        The sender receives the pending documents in order, the contact channels
-        needed for the invitation and its credit cost. The API leaves the
-        object's field names unspecified, so the SDK returns it unchanged.
-        HTTP 404 means no pending participant, 403 can indicate a plan restriction.
+        Only the member who sent the document can read or replace its signer.
+        Example response (``data`` envelope unwrapped)::
+
+            {"documents": [{"id": "doc", "name": "contract.pdf"},
+                           {"id": "annex", "name": "annex.pdf"}],
+             "channels": ["Email"], "credits": 0}
+
+        ``documents`` are the pending documents that change hands together.
+        ``channels`` lists the contact details the new signer needs, and
+        ``credits`` the cost of the new invitation. HTTP 404 means the signer
+        has nothing left to sign here, 409 that the document no longer awaits
+        signatures, and 403 a signer who cannot be replaced or a workspace
+        without a paid plan (``PlanRestricted``).
         """
         path = self._replacement_path(document_id, signer_id)
         return self._call_dict("Failed to preview signer replacement", lambda: self._http.get(path))
@@ -760,7 +819,7 @@ class AssignmentResource(BaseResource):
             {"document_ids": ["doc", "annex"], "signer_id": "new-contact",
              "reason": "Change of representative", "max_total_credits": 0}
 
-        Returns the unwrapped result (empty array mapped to ``{}``). Existing
+        Returns ``{}`` (the API answers ``data: []``). Existing
         fields and signatures are preserved. On 409, preview again and confirm
         the new selection and cost before submitting another request.
         """
@@ -893,6 +952,8 @@ class AssignmentResource(BaseResource):
         ``verification_method``, ``notification_methods`` and ``completed``
         state. Its assignment contains only this signer's items and omits
         ``signers``, ``signing_urls``, ``copy_receivers`` and ``summary``.
+        ``current_signer`` adds ``"role": "approver"`` for an approver and
+        ``"allow_handoff": true`` for a signer who can use ``signers.handoff()``.
         ``has_accepted_terms`` must be boolean when provided.
 
         A ``DigitalCertificate`` signer must have confirmed their data **and**
@@ -1001,6 +1062,9 @@ class AssignmentResource(BaseResource):
         must finish that step first. Repeating a completed signature changes nothing and returns
         the current assignment. DigitalCertificate signers must use the hosted
         certificate flow instead; this endpoint returns HTTP 400 for them.
+        HTTP 403 means the code is an approver's: use ``signers.approve()``.
+        HTTP 409 without a code means the signer was replaced or handed the
+        document off meanwhile.
         The signer response exposes only their items, omits signing_urls and
         redacts other parties' contact details and identity numbers.
         """
@@ -1036,7 +1100,8 @@ class AssignmentResource(BaseResource):
         """``PUT /documents/{document_id}/assignments/{assignment_id}/reject``.
 
         Records a signer's refusal or an approver's rejection. ``decline_reason`` is required and
-        limited to 2000 characters.
+        limited to 2000 characters. HTTP 409 means the signer was replaced or
+        handed the document off meanwhile, and nothing was declined.
 
         Example request body (JSON)::
 

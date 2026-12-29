@@ -37,7 +37,10 @@ class ApiError(AssinafyError):
             ``403``: ``PlanRestricted``, ``InactiveWorkspaceMember``,
             ``InsufficientScope``. ``409``: ``DocumentNotReady``,
             ``DocumentClosed``, ``TagInUse``, ``SubscriptionChanged``,
-            ``ContractChanged``, ``PaymentPending``...
+            ``ContractChanged``, ``PaymentPending``, ``IdempotencyKeyInUse``,
+            ``CreditCeilingExceeded`` (``response_data`` adds ``total_credits``
+            and ``max_total_credits``)... ``429``: ``FreePlanEmailLimit`` (wait
+            ``retry_after``), ``FreePlanEmailLimitExceeded`` (don't retry).
         errors: Per-field entries of a field ``400``, each
             ``{"field": "full_name", "code": "Required", "message": "..."}``
             (``code`` is ``Required``, ``UnknownField`` or ``Invalid``; contract

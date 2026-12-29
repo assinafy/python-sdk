@@ -310,7 +310,9 @@ class SignerDocumentResource(BaseResource):
         ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``,
         ``TermsNotAccepted`` (certificate signer) or
         ``DigitalCertificateRequired`` (the signer signs with a certificate on
-        the signing page, never through this route).
+        the signing page, never through this route). HTTP 403 means the code is
+        an approver's, and 409 that the signer was replaced or handed a
+        document off meanwhile.
 
         Example request body (JSON)::
 
@@ -341,8 +343,10 @@ class SignerDocumentResource(BaseResource):
         Declines several documents in one call with a shared reason (maximum
         2000 characters). Each must be this signer's, pending signature and at
         a reached signing step; an envelope code declines only that envelope's
-        documents. On a refusal nothing is declined: unknown document IDs
-        return HTTP 404 and a closed code 410.
+        documents. Unknown document IDs return HTTP 404, a closed code 410 and
+        an approver's code 403 (use ``assignments.decline()``). HTTP 409 means the
+        signer was replaced or handed a document off meanwhile. Some of the
+        others may already be declined, so read each one before trying again.
         HTTP 400 carries code ``EmailVerificationRequired``,
         ``WhatsappVerificationRequired`` or ``IdentityVerificationRequired``
         while verification is not done, and ``SignerDataUnconfirmed`` or

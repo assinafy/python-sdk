@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+import math
 import os
 import time
 from typing import Any
@@ -20,6 +21,7 @@ from ..utils import (
     validate_credit_ceiling,
     validate_email,
     validate_expiration,
+    validate_hidden_signers,
     validate_optional_bool,
     validate_signer_capacity,
     validate_signer_methods,
@@ -52,6 +54,8 @@ _TEMPLATE_OPTIONS = frozenset(
         "max_total_credits",
         "team_id",
         "require_signature_image",
+        "hide_signers",
+        "hide_signer_count",
     }
 )
 _TEMPLATE_SIGNER_FIELDS = frozenset(
@@ -67,9 +71,6 @@ _TEMPLATE_SIGNER_FIELDS = frozenset(
         "step",
         "sign_as",
     }
-)
-_TEMPLATE_ESTIMATE_SIGNER_FIELDS = frozenset(
-    {"role_id", "verification_method", "notification_methods", "sign_as"}
 )
 
 
@@ -104,6 +105,7 @@ class DocumentResource(BaseResource):
         account_id: str | None = None,
         *,
         team_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/documents`` — upload a document.
 
@@ -120,6 +122,13 @@ class DocumentResource(BaseResource):
         a team the caller belongs to (an owner: any team of the workspace);
         omitted or empty, it belongs to no team and the whole workspace sees it. Teams
         need the Teams plan feature (403 ``PlanRestricted`` otherwise).
+        HTTP 415 means the content is not one of the accepted formats.
+
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the document already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running. OAuth
+        tokens need the matching read scope for this.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -136,6 +145,7 @@ class DocumentResource(BaseResource):
         buffer, file_name = load_file_source(source)
         media_type = _validate_upload(buffer, file_name)
         form = None if team_id in (None, "") else build_team_target(team_id)
+        headers = idempotency_headers(idempotency_key)
 
         acc_id = self._account_id(account_id)
         self._logger.info("Uploading document", {"file_name": file_name, "size": len(buffer)})
@@ -146,6 +156,7 @@ class DocumentResource(BaseResource):
                 f"accounts/{acc_id}/documents",
                 files={"file": (file_name, buffer, media_type)},
                 data=form,
+                headers=headers,
             ),
         )
         if not document or not document.get("id"):
@@ -573,8 +584,15 @@ class DocumentResource(BaseResource):
             [{"id": 8257, "event": "document_uploaded",
               "message": "Documento criado.", "payload": [],
               "origin": {"ip": "192.0.2.1",
+                         "location": {"city": "Example City", "region_code": "SC",
+                                      "country": "BR", "timezone": "America/Sao_Paulo"},
                          "user-agent": "Assinafy-Python-SDK/v<package-version>"},
               "created_at": "2026-06-05T20:50:44Z"}]
+
+        ``origin`` and its ``ip`` can be null. ``location`` is present when known,
+        with any of ``city``, ``region``, ``region_code``, ``postal_code``,
+        ``country``, ``continent``, ``latitude``, ``longitude``, ``timezone`` and
+        ``metro_code``, all text.
 
         Request body: none.
         """
@@ -824,7 +842,11 @@ class DocumentResource(BaseResource):
         Set ``require_signature_image=True`` in ``options`` for the generated
         assignment to require a signature image on virtual documents.
         Certificate signers are exempt. False, null and omission keep the default.
-        Every placed Editor field needs a non-empty string value.
+        On paid plans ``hide_signers=True`` hides the signers from each other
+        and ``hide_signer_count=True`` also hides how many they are, as on
+        :meth:`~assinafy.resources.assignments.AssignmentResource.create`.
+        Every placed Editor field needs a value: non-empty text, a number or
+        ``True`` for a checkbox.
         A team template always assigns its team to the new document. Omit
         ``team_id`` or match that team. For a workspace template an empty
         ``team_id`` means no team. Tag names allow up to 64 characters
@@ -882,9 +904,7 @@ class DocumentResource(BaseResource):
         if not isinstance(signers, list) or not signers:
             raise ValidationError("At least one signer is required")
         _validate_template_signers(signers)
-        if options is not None and not isinstance(options, dict):
-            raise ValidationError("Template options must be a mapping")
-        option_values = _validate_template_options(options or {})
+        option_values = _validate_template_options(options)
         body: dict[str, Any] = {
             **option_values,
             "signers": [clean_params(signer) for signer in signers],
@@ -909,20 +929,26 @@ class DocumentResource(BaseResource):
         account_id: str | None = None,
         *,
         require_signature_image: bool | None = None,
+        options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/templates/{template_id}/documents/estimate-cost``.
 
-        Unlike :meth:`create_from_template`, contact information is not required
-        here — only ``role_id`` and optionally ``verification_method`` /
-        ``notification_methods`` and ``sign_as`` per signer. Capacity adds no charge.
-        Optional ``require_signature_image`` is a boolean and does not affect
-        pricing. Avoid ``DigitalCertificate`` for a role with placed fields: that template
+        Takes the ``signers`` and ``options`` of :meth:`create_from_template`, so
+        one set of arguments can be priced and then sent. Only ``role_id`` is
+        required per signer; contact details, capacity and options change no
+        cost. Options are validated as on creation. ``hide_signers`` and
+        ``hide_signer_count`` get the same refusals as on creation.
+        ``require_signature_image`` is also accepted as a keyword, which takes
+        precedence over the same key in ``options``. Avoid
+        ``DigitalCertificate`` for a role with placed fields: that template
         produces a collect assignment, while certificate signing requires a
         virtual assignment.
 
         Example request body (JSON)::
 
-            {"signers": [{"role_id": "role-1"}], "require_signature_image": true}
+            {"signers": [{"role_id": "role-1", "verification_method": "Email"}],
+             "name": "NDA - Example Signer", "tags": ["Contracts"],
+             "require_signature_image": true}
 
         Returns a cost-estimate object (``data`` envelope unwrapped) with the
         same shape as :meth:`assinafy.resources.assignments.AssignmentResource.estimate_cost`.
@@ -943,13 +969,11 @@ class DocumentResource(BaseResource):
         if not isinstance(signers, list) or not signers:
             raise ValidationError("At least one signer is required")
         _validate_template_signers(signers, estimate=True)
-        validate_optional_bool(require_signature_image, "require_signature_image")
-        body = clean_params(
-            {
-                "signers": [clean_params(signer) for signer in signers],
-                "require_signature_image": require_signature_image,
-            }
-        )
+        option_values = _validate_template_options(options)
+        if require_signature_image is not None:
+            validate_optional_bool(require_signature_image, "require_signature_image")
+            option_values["require_signature_image"] = require_signature_image
+        body = {**option_values, "signers": [clean_params(signer) for signer in signers]}
         return self._call_dict(
             "Failed to estimate cost from template",
             lambda: self._http.post(
@@ -980,6 +1004,8 @@ class DocumentResource(BaseResource):
         ``certificated_at`` is null when no certification event is recorded.
         ``completed_at`` is when the last signature was made; ``verified_at``
         is the time of this request, not of signing or certification.
+        ``signer_count`` and ``completed_count`` are null on a document sent
+        with ``hide_signer_count``.
         ``agreement_code`` is the agreement code printed on the document
         certificate. It is nullable: it can be ``None`` (or absent) even when
         ``is_valid`` is true, so never assume a
@@ -999,12 +1025,12 @@ class DocumentResource(BaseResource):
     def public_info(self, document_id: str) -> dict[str, Any]:
         """``GET /public/documents/{document_id}`` — public metadata, no auth required.
 
-        The current OpenAPI schema describes the full :class:`DocumentResource`
-        payload documented above.
-        The SDK also preserves this compact public representation when returned::
+        Example response (``data`` envelope unwrapped)::
 
             {"resource": "document", "id": "1031ff86...", "name": "sdk.pdf",
              "page_count": "1", "created_by": "Acme Inc."}
+
+        ``page_count`` is text. ``created_by`` names the sender or the workspace.
 
         Request body: none.
         """
@@ -1043,7 +1069,7 @@ class DocumentResource(BaseResource):
         Example response (``data`` envelope unwrapped)::
 
             {"document": {"resource": "document", "id": "a94f...",
-                          "name": "Contract.pdf", "page_count": 3,
+                          "name": "Contract.pdf", "page_count": "3",
                           "created_by": "Acme Inc."},
              "channel": "email", "recipient": "signer@example.com"}
         """
@@ -1096,10 +1122,9 @@ class DocumentResource(BaseResource):
     ) -> builtins.list[dict[str, Any]]:
         """``PUT /accounts/{account_id}/documents/{document_id}/tags`` — replace all tags.
 
-        Replaces all document tags. An empty list detaches every tag.
-        The schema calls the strings IDs. Production resolves names and creates
-        missing tags, so an ID can become a new tag name. Strings are sent
-        unchanged to support both behaviors.
+        Replaces all document tags. An empty list detaches every tag. ``tags``
+        holds names, not IDs: each one selects the workspace tag of that name,
+        ignoring case, accents and repeated whitespace, or creates it.
 
         Example request body (JSON)::
 
@@ -1118,7 +1143,7 @@ class DocumentResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
-        body = {"tags": _validate_tag_ids(tags)}
+        body = {"tags": _validate_tag_names(tags)}
         query = tag_query(expand)
         return self._call_plain_list(
             "Failed to replace document tags",
@@ -1139,8 +1164,8 @@ class DocumentResource(BaseResource):
     ) -> builtins.list[dict[str, Any]]:
         """``POST /accounts/{account_id}/documents/{document_id}/tags`` — add tags.
 
-        Adds tags without removing existing ones. As on :meth:`replace_tags`,
-        use names in production. The API can create a tag from each string.
+        Adds tags without removing existing ones, by name as on
+        :meth:`replace_tags`.
         An empty list leaves the document unchanged.
 
         Example request body (JSON)::
@@ -1160,7 +1185,7 @@ class DocumentResource(BaseResource):
         """
         acc_id = self._account_id(account_id)
         doc_id = self._path_id(document_id, "Document ID")
-        body = {"tags": _validate_tag_ids(tags)}
+        body = {"tags": _validate_tag_names(tags)}
         query = tag_query(expand)
         return self._call_plain_list(
             "Failed to append document tags",
@@ -1249,37 +1274,31 @@ def _validate_upload(buffer: bytes, file_name: str) -> str:
     return media_type
 
 
-def _validate_tag_ids(tags: list[str]) -> list[str]:
+def _validate_tag_names(tags: list[str]) -> list[str]:
     if not isinstance(tags, list):
         raise ValidationError("tags must be a list")
     if any(not isinstance(tag, str) or not tag.strip() for tag in tags):
-        raise ValidationError("Tag IDs must be non-empty strings", {"tags": tags})
+        raise ValidationError("Tag names must be non-empty strings", {"tags": tags})
     return tags
 
 
 def _validate_template_signers(signers: list[dict[str, Any]], *, estimate: bool = False) -> None:
-    allowed = _TEMPLATE_ESTIMATE_SIGNER_FIELDS if estimate else _TEMPLATE_SIGNER_FIELDS
     for signer in signers:
         if not isinstance(signer, dict):
             raise ValidationError("Template signers must be objects")
-        unknown = signer.keys() - allowed
+        unknown = signer.keys() - _TEMPLATE_SIGNER_FIELDS
         if unknown:
             raise ValidationError(f"Unknown template signer fields: {', '.join(sorted(unknown))}")
         if not isinstance(signer.get("role_id"), str) or not signer["role_id"].strip():
             raise ValidationError("Template signer role_id is required")
-        if not estimate:
-            signer_id = signer.get("id")
-            email = signer.get("email")
-            if signer_id is None and email is None:
-                raise ValidationError("Template signer id or email is required")
-            if signer_id is not None and (not isinstance(signer_id, str) or not signer_id.strip()):
-                raise ValidationError("Template signer id must be a non-empty string")
-            if email is not None:
-                validate_email(email)
-            for key in ("name", "whatsapp_phone_number"):
-                value = signer.get(key)
-                if value is not None and (not isinstance(value, str) or not value.strip()):
-                    raise ValidationError(f"Template signer {key} must be a non-empty string")
+        if not estimate and signer.get("id") is None and signer.get("email") is None:
+            raise ValidationError("Template signer id or email is required")
+        if signer.get("email") is not None:
+            validate_email(signer["email"])
+        for key in ("id", "name", "whatsapp_phone_number"):
+            value = signer.get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValidationError(f"Template signer {key} must be a non-empty string")
         verification = signer.get("verification_method")
         notifications = signer.get("notification_methods")
         validate_signer_methods(verification, notifications, signer.get("embedded"))
@@ -1289,7 +1308,18 @@ def _validate_template_signers(signers: list[dict[str, Any]], *, estimate: bool 
             raise ValidationError("Template signer step must be a positive integer")
 
 
-def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
+def _is_editor_value(value: Any) -> bool:
+    """Accept non-empty text, a finite number or ``True``, as the API does."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is not False and isinstance(value, (str, int)) and value != ""
+
+
+def _validate_template_options(options: dict[str, Any] | None) -> dict[str, Any]:
+    if options is None:
+        return {}
+    if not isinstance(options, dict):
+        raise ValidationError("Template options must be a mapping")
     unknown = options.keys() - _TEMPLATE_OPTIONS
     if unknown:
         raise ValidationError(f"Unknown template options: {', '.join(sorted(unknown))}")
@@ -1304,6 +1334,8 @@ def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
         validate_expiration(expires_at, "expires_at")
     validate_credit_ceiling(options.get("max_total_credits"))
     validate_optional_bool(options.get("require_signature_image"), "require_signature_image")
+    # Only the server knows which roles sign, so it checks their methods.
+    validate_hidden_signers(options, [])
     if "team_id" in options:
         build_team_target(options["team_id"])
     tags = options.get("tags")
@@ -1320,10 +1352,11 @@ def _validate_template_options(options: dict[str, Any]) -> dict[str, Any]:
             or field.keys() != {"field_id", "value"}
             or not isinstance(field["field_id"], str)
             or not field["field_id"].strip()
-            or not isinstance(field["value"], str)
-            or not field["value"]
+            or not _is_editor_value(field["value"])
             for field in editor_fields
         )
     ):
-        raise ValidationError("Template editor_fields must contain field_id and string value")
+        raise ValidationError(
+            "Template editor_fields need field_id and a text, number or true value"
+        )
     return clean_params(options)

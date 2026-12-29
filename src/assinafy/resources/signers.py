@@ -10,6 +10,7 @@ from ..utils import (
     build_signer_payload,
     build_transfer_payload,
     clean_params,
+    idempotency_headers,
     validate_email,
     validate_optional_bool,
 )
@@ -52,7 +53,13 @@ class SignerResource(BaseResource):
     started is a plain 400, and a closed access code is 410.
     """
 
-    def create(self, payload: dict[str, Any], account_id: str | None = None) -> dict[str, Any]:
+    def create(
+        self,
+        payload: dict[str, Any],
+        account_id: str | None = None,
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/signers`` — create a workspace signer.
 
         ``payload`` requires ``full_name``. Include ``email`` and/or
@@ -63,6 +70,12 @@ class SignerResource(BaseResource):
         ``IdDocumentFaceMatchBasic`` (identity document, face match and liveness).
         The phone number and ``government_id`` are normalized on save. An
         undeliverable email returns HTTP 400 with code ``InvalidEmail``.
+
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the signer already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running. OAuth
+        tokens need the matching read scope for this.
 
         Example request body (JSON)::
 
@@ -75,11 +88,12 @@ class SignerResource(BaseResource):
              "government_id": null, "has_accepted_terms": false, "language": null}
         """
         body = build_signer_payload(payload, require_full_name=True)
+        headers = idempotency_headers(idempotency_key)
         acc_id = self._account_id(account_id)
         self._logger.info("Creating signer", {"has_email": bool(body.get("email"))})
         signer = self._call_dict(
             "Failed to create signer",
-            lambda: self._http.post(f"accounts/{acc_id}/signers", json=body),
+            lambda: self._http.post(f"accounts/{acc_id}/signers", json=body, headers=headers),
         )
         if not isinstance(signer.get("id"), str) or not signer["id"]:
             raise AssinafyError("Signer creation succeeded without an ID", {"response": signer})
@@ -111,9 +125,11 @@ class SignerResource(BaseResource):
         """``GET /accounts/{account_id}/signers`` — list workspace signers.
 
         ``params`` accepts ``page``, ``per_page`` (sent as ``per-page``; 20 by
-        default, at most 50, a larger value answers 50) and ``search`` (matches
-        ``full_name`` or ``email``). Other keys are forwarded for compatibility
-        with older deployments. Returns ``{"data": [...], "meta": {...}}``.
+        default, at most 50, a larger value answers 50), ``search`` (matches
+        ``full_name`` or ``email``) and ``sort`` (``full_name``, the default, or
+        ``updated_at``; prefix with ``-`` for descending). Other keys are
+        forwarded for compatibility with older deployments. Returns ``{"data":
+        [...], "meta": {...}}``.
 
         Example response (``data`` envelope unwrapped)::
 
@@ -156,9 +172,17 @@ class SignerResource(BaseResource):
         document of an envelope while another of the signer's documents in it is
         still in flight.
 
+        ``DigitalCertificate`` and ``IdDocumentFaceMatchBasic`` links open without
+        a typed code. Send ``cancel_previous_links=True`` with a new ``email`` or
+        ``whatsapp_phone_number`` to stop the ones already sent through that
+        channel. Nothing is sent: resend the request to deliver new links. The
+        API answers 400 when the change clears the contact instead of replacing
+        it. A signer who has signed keeps their link.
+
         Example request body (JSON)::
 
-            {"full_name": "Johnny Doe", "government_id": "00000000000"}
+            {"full_name": "Johnny Doe", "email": "signer@example.com",
+             "government_id": "00000000000", "cancel_previous_links": true}
 
         Returns the updated signer object (``data`` envelope unwrapped).
 
@@ -256,11 +280,14 @@ class SignerResource(BaseResource):
 
         Read the verified participant's role and transfer scope. Example response::
 
-            {"role": "approver", "handoff": null}
+            {"role": "signer",
+             "handoff": {"documents": [{"id": "doc", "name": "contract.pdf"}],
+                         "channels": ["Email"], "credits": 0}}
 
-        Role is ``approver`` or ``signer``. Null means no handoff is available.
-        The SDK preserves the complete scope when present. Never infer the
-        pending documents from a previous invitation.
+        Role is ``approver`` or ``signer``. ``handoff`` is null when no transfer
+        is available. Otherwise pass its document IDs to :meth:`handoff` in this
+        order, with a contact detail for each channel. ``credits`` is always 0
+        here. Never infer the pending documents from a previous invitation.
         """
         query = self._signer_query(signer_access_code)
         return self._call_dict(
@@ -275,9 +302,9 @@ class SignerResource(BaseResource):
 
         A verified approver accepts the current document without signing.
         Send ``{}`` or ``{"scrolled_to_end": true}`` after reaching its end.
-        This flag belongs in JSON. Returns the unwrapped review result (empty
-        array mapped to ``{}``). HTTP 409 means the review is no longer pending.
-        To reject, call ``assignments.decline()`` with the reason.
+        This flag belongs in JSON. Returns ``{}`` (the API answers ``data:
+        []``). HTTP 409 means the review is no longer pending. To reject, call
+        ``assignments.decline()`` with the reason.
         """
         query = self._signer_query(signer_access_code)
         validate_optional_bool(scrolled_to_end, "scrolled_to_end")
@@ -308,9 +335,11 @@ class SignerResource(BaseResource):
              "reason": "New representative", "email": "recipient@example.com"}
 
         Supply ``whatsapp_phone_number`` for WhatsApp. The original invitation
-        rates apply. Success expires the old pending links and returns the
-        unwrapped result (empty array mapped to ``{}``). On HTTP 409 reload
-        the workflow and confirm the changed selection before trying again.
+        rates apply. Success expires the old pending links and returns ``{}``
+        (the API answers ``data: []``). The recipient cannot transfer the
+        documents again. HTTP 400 includes an email or number that is the
+        signer's own or already belongs to a workspace contact. On HTTP 409
+        reload the workflow and confirm the changed selection before trying again.
         """
         query = self._signer_query(signer_access_code)
         body = build_transfer_payload(document_ids, reason)
@@ -593,7 +622,11 @@ class SignerResource(BaseResource):
         ``WhatsappVerificationRequired``, ``IdentityVerificationRequired``, or
         for a certificate signer ``SignerDataUnconfirmed`` or
         ``TermsNotAccepted``; a sequential step that has not started is a plain
-        400. A closed code returns 410.
+        400. HTTP 403 means the code is an approver's. A closed code returns 410.
+
+        The API also keeps images under other names, which no signature uses;
+        the SDK accepts only ``signature`` and ``initial`` so that a misspelled
+        type is not stored silently.
         """
         _assert_signature_type(signature_type)
         if not isinstance(content, (bytes, bytearray, memoryview)) or not content:

@@ -2,6 +2,30 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.12.0] - 2026-12-29
+
+### Added
+
+- Hide signers from each other with `hide_signers`, and their number with
+  `hide_signer_count`, on assignments, envelopes, scheduled sends and
+  documents created from templates.
+- Rename a collect field or change whether it is required on one document
+  with `field_name` and `field_required`.
+- Recover a creation after a lost response with `idempotency_key` on
+  `accounts.create()`, `documents.upload()`, `fields.create()`,
+  `signers.create()`, `tags.create()` and `teams.create()`.
+- Stop signing links already sent to a replaced email or WhatsApp number with
+  `cancel_previous_links` on `signers.update()`.
+- Set `primary_color` and `secondary_color` when creating or updating a
+  workspace.
+- Price a template with the same signers and `options` used to create the
+  document.
+- Send numbers and `True` as template `editor_fields` values.
+
+### Fixed
+
+- Accept `visibility=None` when creating a team.
+
 ## [2.11.0] - 2026-12-24
 
 ### Added

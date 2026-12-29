@@ -11,6 +11,7 @@ from ..utils import (
     clean_params,
     idempotency_headers,
     validate_credit_ceiling,
+    validate_hidden_signers,
     validate_ids,
     validate_optional_bool,
     validate_reminder,
@@ -89,6 +90,8 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             "reminder",
             "allow_handoff",
             "require_signature_image",
+            "hide_signers",
+            "hide_signer_count",
         },
     )
     validate_reminder(body.get("reminder"))
@@ -120,6 +123,7 @@ def build_envelope_payload(payload: Any) -> dict[str, Any]:
             raise ValidationError("Envelope signer IDs must be unique")
         by_id[signer_id] = normalized
     body["signers"] = list(by_id.values())
+    validate_hidden_signers(body, body["signers"])
     body["documents"] = []
     for document in documents:
         if isinstance(document, dict) and "max_total_credits" in document:
@@ -232,6 +236,9 @@ class EnvelopeResource(BaseResource):
         Set ``require_signature_image=True`` on the envelope to require a stored
         signature image on every virtual document, including later additions.
         Certificate signers are exempt. False, null and omission keep the default.
+        On paid plans ``hide_signers`` hides the signers from each other on every
+        document, including later additions, and ``hide_signer_count`` also
+        hides how many they are. Neither works with a certificate signer.
         ``reminder`` is ``"daily"``, ``"weekly"`` or ``None`` (none): automatic
         e-mail reminders for the whole envelope, as on an assignment; it needs
         a plan with automatic reminders (``403`` ``PlanRestricted`` otherwise,
@@ -280,7 +287,9 @@ class EnvelopeResource(BaseResource):
         409 IdempotencyKeyInUse means creation is in progress; CreditCeilingExceeded
         means the total exceeds the ceiling. A 429 FreePlanEmailLimit means the
         invitations exceed the remaining daily allowance. Wait for the number of
-        seconds in ``ApiError.retry_after``. The SDK never retries automatically.
+        seconds in ``ApiError.retry_after``. A 429 FreePlanEmailLimitExceeded
+        means they exceed the whole daily limit: send to fewer signers. The SDK
+        never retries automatically.
         """
         path = self._collection_path(account_id)
         body = build_envelope_payload(payload)
@@ -295,7 +304,8 @@ class EnvelopeResource(BaseResource):
         """``POST /accounts/{accountId}/envelopes/estimate-cost`` — price a creation.
 
         Send the :meth:`create` body with the same ``signers``. ``max_total_credits`` is
-        dropped. ``reminder`` and ``require_signature_image`` add no cost.
+        dropped. ``reminder``, ``require_signature_image``, ``hide_signers`` and
+        ``hide_signer_count`` add no cost.
         The same plan and free-workspace signer limits apply (``403``).
         No documents, invitations or charges are created. Balances,
         ``blocking_reason`` (``PendingPayment``, ``InsufficientDocuments`` or
@@ -466,7 +476,8 @@ class EnvelopeResource(BaseResource):
         50) and ``sort``: ``-id`` (default, newest first) or ``id``; ``event``
         or ``-event`` orders by event name. Request body: none.
         Includes removed documents, excluding deleted ones. ``payload`` is an
-        object, array or null; ``origin`` is ``{ip, user-agent}`` or null.
+        object, array or null; ``origin`` is ``{ip, location, user-agent}`` or
+        null, as on ``documents.activities()``.
 
         Example response (``data`` envelope unwrapped)::
 

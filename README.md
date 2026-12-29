@@ -67,13 +67,17 @@ key = str(uuid4())  # Salve a chave com o ID do documento antes do envio.
 assignment = client.assignments.create(document["id"], request, idempotency_key=key)
 ```
 
-Use chaves em ASCII imprimível, sem espaços no início ou no fim, para assignments, templates e envelopes.
+Use chaves em ASCII imprimível, sem espaços no início ou no fim. `idempotency_key=` também recupera a criação de envelopes, documentos por template, uploads, signatários, campos, etiquetas, equipes e workspaces.
 
 Se perder a resposta, repita `assignments.create()` com a mesma chave e o mesmo documento. A API devolve o assignment atual sem reenviar convites nem cobrar novamente. A chave diferencia maiúsculas de minúsculas e não expira. Em caso de `409 IdempotencyKeyInUse`, aguarde a primeira chamada terminar. Com OAuth, a recuperação exige `documents:read` além de `documents:write`. Sem chave válida, consulte o documento antes de tentar de novo.
 
 O upload aceita PDF, DOC, DOCX e ODT (convertidos para PDF) de até 25 MB. Para interromper a coleta e manter o documento e o histórico, use `client.documents.cancel(document["id"])`. O assignment aceita `copy_receiver_ids` (signatários que só recebem a cópia assinada) e `reminder` (`"daily"` ou `"weekly"`, recurso do plano).
 
 Se a mesma pessoa assinar em duas capacidades, repita o ID exato em `signers` com dois valores diferentes de `sign_as`, como `"Buyer"` e `"Witness"`. Use os mesmos métodos, passo e configuração de incorporação nas duas entradas. A pessoa recebe um convite e assina uma vez. Em `collect`, informe `sign_as` em cada campo dessa pessoa e inclua pelo menos um campo por capacidade.
+
+### Signatários ocultos entre si
+
+Em planos pagos, inclua `"hide_signers": True` na criação para que as mensagens, a página de assinatura e a cópia certificada de cada signatário não revelem os demais signatários, aprovadores ou destinatários de cópia. O remetente continua identificado e o texto do documento não muda. Aprovadores e destinatários de cópia ainda recebem o documento completo, e quem acompanha o documento é avisado de quem recusou, mesmo que também o assine. Com `"hide_signer_count": True`, a quantidade também fica oculta. Vale para assignments, envelopes, agendamentos e templates, sem certificado digital.
 
 ### Aprovação e troca de signatário
 
@@ -290,7 +294,7 @@ event = verifier.extract_event(raw_body)
 
 Objetos e listas são devolvidos sem o envelope `{status, message, data}`. Listas paginadas têm `{"data": [...], "meta": {...}}`; downloads retornam `bytes`. O transporte envia cada requisição uma vez. Durante o processamento, `wait_until_ready()` consulta o documento novamente após erros transitórios e respeita `Retry-After` até o limite de tempo.
 
-Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. Em produção, envie nomes em `documents.append_tags()` e `documents.replace_tags()`. Enviar um ID pode criar uma etiqueta com esse texto. Para remover uma etiqueta com `documents.detach_tag()`, use o ID retornado por `documents.list_tags()`.
+Use `client.tags.list({"expand": ["in_use", "documents_count"]})` para consultar o uso de etiquetas. Essas duas informações exigem acesso a todas as equipes. Envie nomes em `documents.append_tags()` e `documents.replace_tags()`. Um ID enviado ali vira uma etiqueta com esse texto. Para remover uma etiqueta com `documents.detach_tag()`, use o ID retornado por `documents.list_tags()`.
 
 O upload e a criação a partir de um template sem equipe aceitam `team_id=""` para deixar o documento visível a todo o workspace. O proprietário também pode passar `None` ou `""` ao mover um documento ou envelope para fora de uma equipe.
 
@@ -300,7 +304,7 @@ Para receber avisos de falha na entrega de convites por e-mail, use `client.user
 
 Use `client.users.update_notification_preferences({"PlanLimitNear": True, "PlanLimitReached": True})` para receber os avisos mensais de consumo do plano gratuito. Esses avisos são pessoais e exclusivos de e-mail.
 
-Se a API retornar `429 FreePlanEmailLimit`, aguarde o prazo de `retry_after` antes de enviar novos convites.
+Se a API retornar `429 FreePlanEmailLimit`, aguarde o prazo de `retry_after` antes de enviar novos convites. Em caso de `429 FreePlanEmailLimitExceeded`, reduza o número de signatários em vez de repetir.
 
 Capture `AssinafyError` e use `ApiError.status_code`, `code` (por exemplo `PlanRestricted`, `DocumentNotReady`, `DocumentClosed`), `errors` (erros por campo), `response_data`, `www_authenticate` (escopo OAuth ausente), `retry_after` e os campos `rate_limit_*` para erros HTTP e limites. `ValidationError` ocorre antes de I/O e `NetworkError` representa falhas de transporte.
 

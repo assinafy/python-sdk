@@ -451,7 +451,13 @@ still running. The SDK makes one attempt per call. An empty key or an OAuth
 token without `documents:read` disables replay. Without replay, read the
 document before deciding whether to retry. Each document takes one assignment.
 HTTP 429 `FreePlanEmailLimit` means the workspace cannot send these invitations
-now. Respect `ApiError.retry_after`.
+now. Respect `ApiError.retry_after`. `FreePlanEmailLimitExceeded` means they are
+more than the whole daily limit: send to fewer signers instead of retrying.
+
+`accounts.create()`, `documents.upload()`, `fields.create()`, `signers.create()`,
+`tags.create()` and `teams.create()` take the same keyword. Repeating a key there
+returns what the first call created, as it is now. HTTP 404 means it was deleted.
+These keys belong to the user, workspace and route.
 
 For a `collect` assignment, start with a processed, unassigned document.
 Place reusable fields on specific pages using `entries`.
@@ -494,6 +500,10 @@ out-of-bounds rectangles, so keep the placement inside the page's reported
 `width`/`height`. `fontFamily` and `backgroundColor` are optional presentation
 metadata.
 
+A placed field can also carry `"field_name": "Job title"` (up to 255 characters)
+and `"field_required": False` to replace the definition's name and required flag
+on this document only.
+
 `DigitalCertificate` is also accepted as a `verification_method`; see
 [ICP-Brasil digital certificate (A1/A3)](#icp-brasil-digital-certificate-a1a3)
 for its requirements, its cost, and why the SDK stops short of the signature
@@ -534,6 +544,27 @@ step and embed setting. The signer receives one invitation, incurs one charge
 and signs once. Each collect field for this person needs its own matching
 `sign_as`, with at least one field for each capacity. The certificate and
 `documents.signer_capacities()` show both capacities.
+
+### Hide the signers from each other
+
+On paid plans, `"hide_signers": True` keeps each signer from learning about the
+others: their messages, signing page and certified copy name no other signer,
+approver or copy receiver. The sender is still named and the text of the document
+does not change. Approvers and copy receivers still get the whole document, and
+people who follow the document are told who declined, even if they also sign it.
+Add `"hide_signer_count": True` to hide how many there are as well; the public
+verification then answers null counts. `DigitalCertificate` signers cannot take
+part. Set both at creation, on assignments, envelopes (every document, including
+later additions), scheduled sends and template options. Pricing accepts them and
+reports the same refusals without extra cost.
+
+```python
+assignment = client.assignments.create(document["id"], {
+    "signers": [{"id": buyer_id}, {"id": seller_id}],
+    "hide_signers": True,
+    "hide_signer_count": True,
+})
+```
 
 ### Approval, handoff and replacement
 
@@ -834,7 +865,7 @@ one creation per template. Reuse returns the original document even if it failed
 a deleted document returns 404, and an in-progress key returns 409
 `IdempotencyKeyInUse`. No retry is automatic. `options` may also carry
 `expires_at`, `editor_fields` (`{"field_id": ..., "value": ...}` pairs baked
-into the generated document), and `tags` — tag names that do not exist are
+into the generated document, where the value is text, a number or `True`), and `tags` — tag names that do not exist are
 auto-created and merged with the template's default document tags. For a template
 with Editor fields, collect an application value for every placed Editor field
 from `template["pages"][i]["fields"]`, and send its `field_id` in `editor_fields`.
@@ -1499,6 +1530,7 @@ created_account = client.accounts.update(
 )
 created_account = client.accounts.get(created_id)
 created_account = client.accounts.update({"name": "SDK Example Updated"}, created_id)
+client.accounts.update({"primary_color": "0055ff", "secondary_color": None}, created_id)
 theme = client.accounts.theme(created_id)
 stats = client.accounts.stats("monthly", account_id=created_id)
 daily_stats = client.accounts.stats("daily", "2026-08", account_id=created_id)
@@ -1649,9 +1681,13 @@ client.documents.estimate_cost_from_template(
 )
 ```
 
+The estimate takes the same `signers` and `options=` as the creation, so one set
+of arguments can be priced and then sent.
+
 `templates.list()` accepts comma-separated statuses and tag IDs. Valid statuses
 are New, Uploading, Uploaded, Processing, Ready and Failed. Every listed tag
 must match. Sort by name or updated_at, with a leading minus for descending order.
+Add `"expand": "default_document_tags"` to include those tags in each row.
 
 `templates.move_to_team()` requires `templates:write` for OAuth. A creator may
 select a team they belong to. Owners may select any team or use `None` or
@@ -1665,9 +1701,9 @@ single-template route and may return 404.
 
 ### Tags
 
-On production, `documents.append_tags()` and `documents.replace_tags()` resolve
-strings by name and can create missing tags. The SDK forwards the strings
-unchanged. Sending an ID here can create a tag named after that ID. Use
+`documents.append_tags()` and `documents.replace_tags()` take tag names, ignoring
+case, accents and repeated whitespace, and create the missing ones. An ID sent
+here becomes a tag named after that ID. Use
 `documents.list_tags()` to read the attached tags and pass the returned ID
 to `documents.detach_tag()`. Replacing with an empty list clears all tags.
 
@@ -1680,6 +1716,7 @@ limit after trimming and collapsing whitespace.
 
 ```python
 tags = client.tags.list({"search": "contract", "expand": ["in_use", "documents_count"]})
+client.tags.list({"sort": "-created_at", "page": 1, "per_page": 50})
 tag = client.tags.create({"name": "Contracts", "color": "ff8800"})
 client.tags.update(tag["id"], {"name": "Sales Contracts"})
 client.tags.update(tag["id"], {"color": None})  # clears color
@@ -1734,8 +1771,12 @@ client.signers.create({
 })
 
 client.signers.get(signer["id"])
-client.signers.list({"search": "john", "per_page": 50})
+client.signers.list({"search": "john", "sort": "-updated_at", "per_page": 50})
 client.signers.update(signer["id"], {"full_name": "Johnny Doe"})
+# Replace a wrong address and stop certificate or biometric links already sent to it.
+client.signers.update(signer["id"], {
+    "email": "new-address@example.com", "cancel_previous_links": True,
+})
 client.signers.find_by_email("john@example.com")
 client.signers.delete(signer["id"])
 ```
@@ -2105,6 +2146,7 @@ resource docstrings include their request fields, expansions and response varian
       "signer": {"id": "signer-id", "full_name": "Example Signer",
                  "email": "signer@example.com"},
       "field": {"id": "field-id", "name": "Signature", "type": "signature"},
+      "field_name": null,
       "display_settings": {"left": 69, "top": 282, "width": 421,
                            "height": 45.86, "fontFamily": "Arial",
                            "fontSize": 18, "backgroundColor": "#D5EBFF"},

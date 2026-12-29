@@ -6,7 +6,7 @@ from html.entities import html5
 from typing import Any
 
 from ..errors import ValidationError
-from ..utils import QUERY_PARAM_ALIASES, clean_params
+from ..utils import QUERY_PARAM_ALIASES, clean_params, idempotency_headers
 from .base import BaseResource
 
 _ENTITY = re.compile(r"&([a-zA-Z][a-zA-Z0-9]*;|#[0-9]+;|#[xX][0-9a-fA-F]+;)")
@@ -76,6 +76,8 @@ class FieldResource(BaseResource):
         self,
         payload: dict[str, Any],
         account_id: str | None = None,
+        *,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /accounts/{account_id}/fields`` — create a custom field.
 
@@ -95,6 +97,12 @@ class FieldResource(BaseResource):
         ``is_read_only``/``is_visible`` are server-controlled response fields,
         not accepted create input.
 
+        ``idempotency_key`` sends the ``Idempotency-Key`` header. After a lost
+        response, repeating the key returns the field already created, as it is
+        now, instead of creating another. HTTP 404 means it was deleted and 409
+        ``IdempotencyKeyInUse`` that the first call is still running. OAuth
+        tokens need the matching read scope for this.
+
         Example request body (JSON)::
 
             {"type": "choice", "name": "Billing", "choices": ["Monthly", "Annual"],
@@ -109,12 +117,14 @@ class FieldResource(BaseResource):
              "is_read_only": false, "is_visible": true}
         """
         payload = self._field_payload(payload, create=True)
+        headers = idempotency_headers(idempotency_key)
         acc_id = self._account_id(account_id)
         return self._call_dict(
             "Failed to create field definition",
             lambda: self._http.post(
                 f"accounts/{acc_id}/fields",
                 json=payload,
+                headers=headers,
             ),
         )
 
