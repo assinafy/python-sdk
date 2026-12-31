@@ -537,7 +537,8 @@ class AssignmentResource(BaseResource):
         sending both is refused before the request. ``reminder`` is ``"daily"``,
         ``"weekly"`` or ``None`` (none): automatic e-mail reminders to each
         Email-notified signer who has not signed, at most 5 per signer, charged
-        as a manual e-mail reminder. It is set on creation only and needs a plan
+        as a manual e-mail reminder. They stop for a signer whose identity check
+        is declined or abandoned. It is set on creation only and needs a plan
         with automatic reminders (``403`` ``PlanRestricted`` otherwise, the free
         plan included); any other value is refused before the request (the API
         answers ``400``). ``max_total_credits`` is a finite nonnegative number
@@ -848,7 +849,9 @@ class AssignmentResource(BaseResource):
         timestamp is UTC, and a date means 23:59 UTC that day. The API requires
         at least one hour in the future and at most ``2106-02-07T06:28:15Z``.
         Send ``None`` (JSON null), zero or empty text to clear expiration.
-        The key is always sent. Closed documents reject changes.
+        The key is always sent. Closed documents reject changes. Pending signers
+        invited by email whose turn has come are told by email; sending the
+        expiration the assignment already has tells nobody.
 
         Example request body (JSON)::
 
@@ -1307,11 +1310,13 @@ class AssignmentResource(BaseResource):
             {"url": "https://app.assinafy.com.br/embed/example-token",
              "expires_at": "2030-01-01T12:05:00Z"}
 
-        HTTP 400: signer is not embedded; 403: plan lacks Embed, or the token
-        belongs to a third-party OAuth application; 404: unknown
+        HTTP 400: signer is not embedded; 403: plan lacks Embed, the caller is
+        not an owner or organizer of the workspace, or the token belongs to a
+        third-party OAuth application; 404: unknown
         document/assignment/signer; 409: already signed, document not ready or
-        unavailable, or embed origins missing; 429: over 30 sessions per signer
-        per hour. No retries are automatic. For envelopes, a session on a
+        unavailable, or embed origins missing; 429: over 30 sessions per hour
+        for this signer of the assignment, or too many API requests. Wait
+        ``ApiError.retry_after`` seconds. No retries are automatic. For envelopes, a session on a
         pending document lists all of that signer's remaining documents.
         """  # noqa: E501
         path = self._signer_path(document_id, assignment_id, signer_id)
@@ -1331,10 +1336,12 @@ class AssignmentResource(BaseResource):
         message. The notification channel is charged again; call
         :meth:`estimate_resend_cost` first when cost must be known.
         The signer must be incomplete and the document pending signature, with
-        an unexpired deadline, at least two minutes since the last reminder and
-        fewer than ten reminders in 24 hours (``400`` otherwise). Documents
-        in an envelope share this signer limit, including envelope reminders.
-        An ambiguous delivery counts; public invitation requests are separate.
+        an unexpired deadline, an identity check that was not declined or
+        abandoned (that signer needs a new assignment), at least two minutes
+        since the last reminder and fewer than ten reminders in 24 hours
+        (``400`` otherwise). Documents in an envelope share this signer
+        limit, including envelope reminders. An ambiguous delivery counts;
+        public invitation requests are separate.
         Request body: none.
 
         Example response (``data`` envelope unwrapped)::
@@ -1358,7 +1365,8 @@ class AssignmentResource(BaseResource):
         Estimates the cost of resending a signer's notification. A reminder
         uses no document. Request body: none. ``credit_balance`` is null when
         account credits are unlimited.
-        An estimate does not check the deadline or reminder throttles; sending
+        An estimate does not check the deadline, a declined or abandoned
+        identity check or reminder throttles; sending
         can still be refused even when the estimate reports sufficient credits.
 
         Example response (``data`` envelope unwrapped)::

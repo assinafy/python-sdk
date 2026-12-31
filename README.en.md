@@ -1000,7 +1000,9 @@ session. Session URLs and signer access codes are credentials. The Assinafy page
 uses `embed.exchange(token, parent_origin)` once, returning signer_access_code,
 signer_id, document_id, verification_method and embed_origins. Calling exchange
 before loading the iframe spends its token. A 409 consumes it too; expired or
-reused tokens return 410. Check the parent message origin against the registered
+reused tokens return 410. `parent_origin` takes at most 255 characters and is
+recorded, not checked. Minting needs an owner or organizer and allows 30 sessions
+per hour for each signer of an assignment. Check the parent message origin against the registered
 origin. Embedded and WhatsApp-only signers have a null `signing_urls[].url`. Email links open an invitation-request page, not the document itself. Embedded biometric and
 certificate verification are unsupported. For an envelope, a session on one
 pending document exposes that signer's remaining documents.
@@ -1511,7 +1513,8 @@ revoking that token.
 - Tokens revoked when a user disconnects
 
 New applications are unverified: the approval screen says Assinafy has not
-reviewed the app, and it can connect to at most **25 workspaces**. The authorize
+reviewed the app, and it can hold at most **25 active connections**, each one user
+in one workspace. The authorize
 and token endpoints accept **50 requests per minute per IP** — hitting that
 normally means a refresh loop.
 
@@ -1705,7 +1708,8 @@ single-template route and may return 404.
 case, accents and repeated whitespace, and create the missing ones. An ID sent
 here becomes a tag named after that ID. Use
 `documents.list_tags()` to read the attached tags and pass the returned ID
-to `documents.detach_tag()`. Replacing with an empty list clears all tags.
+to `documents.detach_tag()`. Replacing with an empty list clears all tags. One
+request takes at most 1000 names, on template creation too.
 
 Use `expand` to request `in_use`, `documents_count`, `templates_count` or
 `default_for_templates_count`. The first two require access to every team.
@@ -1939,6 +1943,8 @@ validation does; inspect `success` to learn whether the field accepts the value.
 
 `create()` takes `type` (one of the values from `list_types()`) and `name`,
 plus optional `regex`, `is_required` and `is_active`. Both flags default to true.
+`name` and `regex` take at most 255 characters. A pattern applies only to `text`,
+`personName` and `companyName` values, up to 10,000 characters each.
 Only the server sets `is_read_only` and `is_visible`.
 
 ```python
@@ -2054,7 +2060,9 @@ Standard Webhooks deliveries.
 `account_id`. Each endpoint receives each event independently, with up to six
 attempts about ten minutes apart. Connection failures, timeouts, HTTP 408/429 and
 5xx are retried; other statuses are final. `webhook-id` stays the same across
-attempts, so persist it for deduplication after signature verification. Ten failed
+attempts and manual retries, so persist it after signature verification, skip one
+already processed and answer it with a `2xx`. `origin` can carry the actor's `ip`,
+`user-agent` and `location`; it is personal data, so store only what you need. Ten failed
 deliveries hold an endpoint (`is_held`, `held_since`); probes run after 3, 15, 60
 minutes, then every six hours. A successful probe/manual retry, URL edit, or
 `is_active: True` releases the hold.

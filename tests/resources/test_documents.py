@@ -711,3 +711,26 @@ def test_template_tags_use_the_same_length_limit_as_tag_creation() -> None:
             client.documents.create_from_template("tpl", signers, {"tags": [tag + "C"]})
     assert len(seen) == 1
     assert json.loads(seen[0].content)["tags"] == [tag]
+
+
+def test_tags_are_limited_to_1000_per_request() -> None:
+    http = MockHttp()
+    resource = DocumentResource(http, "acc")
+    signers = [{"role_id": "role", "id": "signer"}]
+    tags = ["Contracts"] * 1000
+
+    for send in (
+        lambda value: resource.replace_tags("doc", value),
+        lambda value: resource.append_tags("doc", value),
+        lambda value: resource.create_from_template("template", signers, {"tags": value}),
+    ):
+        http.last_url = None
+        with pytest.raises(ValidationError, match="1000 tags"):
+            send([*tags, "Contracts"])
+        assert http.last_url is None
+        send(tags)
+        assert http.last_kwargs["json"]["tags"] == tags
+
+    # The estimate route does not limit the tags.
+    resource.estimate_cost_from_template("template", signers, options={"tags": [*tags, "x"]})
+    assert len(http.last_kwargs["json"]["tags"]) == 1001

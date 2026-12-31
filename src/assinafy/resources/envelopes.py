@@ -386,7 +386,8 @@ class EnvelopeResource(BaseResource):
 
         Request body: none. Sends one reminder for the envelope, charging paid
         channels once per sent message. ``400`` when the signer has nothing left
-        to sign, the deadline passed, credits are insufficient, or the signer
+        to sign, the deadline passed, their identity check was declined or
+        abandoned (they need a new signature request), credits are insufficient, or the signer
         was reminded less than two minutes ago or ten times in 24 hours (shared
         with reminders through any document of the envelope); ``409``
         ``EnvelopeClosed`` once every document closed; ``404`` when the signer

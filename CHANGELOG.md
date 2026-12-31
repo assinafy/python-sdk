@@ -2,6 +2,27 @@
 
 All notable changes to `assinafy` are documented in this file.
 
+## [2.12.1] - 2026-12-31
+
+### Changed
+
+- Reject before sending more than 1000 tags when tagging a document or creating
+  one from a template, field names and patterns over 255 characters, and an
+  `embed.exchange()` parent origin over 255 characters.
+
+### Fixed
+
+- Accept an empty `parent_origin` in `embed.exchange()`.
+
+### Documentation
+
+- Describe the reminder refusal after a declined or abandoned identity check,
+  embed session permissions and limits, and signer contact conflicts.
+- Describe webhook `origin` location data, repeated `webhook-id` values on
+  manual retries and truncated delivery responses.
+- List notification failure codes and the connection limit of unverified
+  OAuth applications.
+
 ## [2.12.0] - 2026-12-29
 
 ### Added

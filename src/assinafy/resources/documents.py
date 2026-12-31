@@ -592,7 +592,8 @@ class DocumentResource(BaseResource):
         ``origin`` and its ``ip`` can be null. ``location`` is present when known,
         with any of ``city``, ``region``, ``region_code``, ``postal_code``,
         ``country``, ``continent``, ``latitude``, ``longitude``, ``timezone`` and
-        ``metro_code``, all text.
+        ``metro_code``, all text. ``origin`` is personal data of whoever acted:
+        store only what you need.
 
         Request body: none.
         """
@@ -631,6 +632,9 @@ class DocumentResource(BaseResource):
 
         Status is sent/delivered/opened/failed; timestamps are nullable ISO 8601.
         An open/click or WhatsApp read receipt is a hint, not proof of reading.
+        A failed entry has a localized ``error_message`` and an ``error_code``:
+        MailboxFull, AddressNotFound, AddressSuppressed, ContentRejected,
+        MarkedAsSpam, NotOnWhatsapp, RecipientRestricted, NotSent or Unknown.
         OAuth requires documents:read.
         """
         doc_id = self._path_id(document_id, "Document ID")
@@ -851,7 +855,8 @@ class DocumentResource(BaseResource):
         ``team_id`` or match that team. For a workspace template an empty
         ``team_id`` means no team. Tag names allow up to 64 characters
         after trimming and collapsing whitespace. Missing tags are created
-        and merged with the template's defaults.
+        and merged with the template's defaults. One request takes at most 1000
+        names, not counting those defaults.
         ``max_total_credits`` caps spending at a finite,
         nonnegative number (numeric text accepted). A higher estimate returns
         HTTP 409 ``CreditCeilingExceeded`` without charges; if costs rise during
@@ -905,6 +910,7 @@ class DocumentResource(BaseResource):
             raise ValidationError("At least one signer is required")
         _validate_template_signers(signers)
         option_values = _validate_template_options(options)
+        _validate_tag_count(option_values.get("tags", []))
         body: dict[str, Any] = {
             **option_values,
             "signers": [clean_params(signer) for signer in signers],
@@ -936,7 +942,8 @@ class DocumentResource(BaseResource):
         Takes the ``signers`` and ``options`` of :meth:`create_from_template`, so
         one set of arguments can be priced and then sent. Only ``role_id`` is
         required per signer; contact details, capacity and options change no
-        cost. Options are validated as on creation. ``hide_signers`` and
+        cost. Options are validated as on creation, except for the number of
+        tags. ``hide_signers`` and
         ``hide_signer_count`` get the same refusals as on creation.
         ``require_signature_image`` is also accepted as a keyword, which takes
         precedence over the same key in ``options``. Avoid
@@ -1124,7 +1131,8 @@ class DocumentResource(BaseResource):
 
         Replaces all document tags. An empty list detaches every tag. ``tags``
         holds names, not IDs: each one selects the workspace tag of that name,
-        ignoring case, accents and repeated whitespace, or creates it.
+        ignoring case, accents and repeated whitespace, or creates it. One
+        request takes at most 1000 names.
 
         Example request body (JSON)::
 
@@ -1165,7 +1173,7 @@ class DocumentResource(BaseResource):
         """``POST /accounts/{account_id}/documents/{document_id}/tags`` — add tags.
 
         Adds tags without removing existing ones, by name as on
-        :meth:`replace_tags`.
+        :meth:`replace_tags`, at most 1000 per request.
         An empty list leaves the document unchanged.
 
         Example request body (JSON)::
@@ -1274,9 +1282,15 @@ def _validate_upload(buffer: bytes, file_name: str) -> str:
     return media_type
 
 
+def _validate_tag_count(tags: list[Any]) -> None:
+    if len(tags) > 1000:
+        raise ValidationError("At most 1000 tags are allowed per request")
+
+
 def _validate_tag_names(tags: list[str]) -> list[str]:
     if not isinstance(tags, list):
         raise ValidationError("tags must be a list")
+    _validate_tag_count(tags)
     if any(not isinstance(tag, str) or not tag.strip() for tag in tags):
         raise ValidationError("Tag names must be non-empty strings", {"tags": tags})
     return tags

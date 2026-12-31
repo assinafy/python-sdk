@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..errors import ValidationError
 from .base import BaseResource
 
 
@@ -28,6 +29,10 @@ class EmbedResource(BaseResource):
 
             {"parent_origin": "https://app.example.com"}
 
+        ``parent_origin`` is what the embedding page reports about itself, at
+        most 255 characters. It is recorded, never checked, so it does not prove
+        where the iframe was opened. Other values answer ``400``.
+
         Response (``data`` unwrapped)::
 
             {"signer_access_code": "synthetic-access-code", "signer_id": "signer-id",
@@ -35,11 +40,11 @@ class EmbedResource(BaseResource):
              "embed_origins": ["https://app.example.com"]}
         """
         session_token = self._path_id(token, "Embed session token")
-        body = (
-            {}
-            if parent_origin is None
-            else {"parent_origin": self._require_id(parent_origin, "Parent origin")}
-        )
+        body: dict[str, Any] = {}
+        if parent_origin is not None:
+            if not isinstance(parent_origin, str) or len(parent_origin) > 255:
+                raise ValidationError("Parent origin must be text of at most 255 characters")
+            body["parent_origin"] = parent_origin
         return self._call_dict(
             "Failed to exchange embed session",
             lambda: self._http.post(f"embed/sessions/{session_token}/exchange", json=body),

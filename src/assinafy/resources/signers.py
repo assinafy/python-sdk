@@ -179,6 +179,11 @@ class SignerResource(BaseResource):
         API answers 400 when the change clears the contact instead of replacing
         it. A signer who has signed keeps their link.
 
+        HTTP 400 ``Error create or update signer. Please try again.`` means
+        another save of the same email or number is still running, or the signer
+        verified the contact being replaced meanwhile. Read the signer again
+        before repeating the update.
+
         Example request body (JSON)::
 
             {"full_name": "Johnny Doe", "email": "signer@example.com",
@@ -338,7 +343,8 @@ class SignerResource(BaseResource):
         rates apply. Success expires the old pending links and returns ``{}``
         (the API answers ``data: []``). The recipient cannot transfer the
         documents again. HTTP 400 includes an email or number that is the
-        signer's own or already belongs to a workspace contact. On HTTP 409
+        signer's own or already belongs to a workspace contact, and another
+        save of the same contact still running. On HTTP 409
         reload the workflow and confirm the changed selection before trying again.
         """
         query = self._signer_query(signer_access_code)
@@ -531,7 +537,9 @@ class SignerResource(BaseResource):
             {"verification-code": "123456"}
 
         Success ``data: []`` maps to ``{}``; legacy object/no-data-envelope
-        responses are preserved. A closed signer code returns HTTP 410.
+        responses are preserved. HTTP 409 means the signer was replaced or their
+        email or WhatsApp number changed meanwhile, so the code no longer counts.
+        A closed signer code returns HTTP 410.
         """
         query = self._signer_query(signer_access_code)
         code = self._require_id(verification_code, "Verification code")
@@ -565,8 +573,9 @@ class SignerResource(BaseResource):
 
         Success ``data: []`` maps to ``{}``. Older deployments returning a
         signer object keep that object unchanged. HTTP 400 means a required
-        contact is missing, invalid or not the signer's, or a sequential step
-        has not started; a newly supplied undeliverable email carries code
+        contact is missing, invalid or not the signer's, another save of the
+        same new contact is still running (try again), or a sequential step has
+        not started; a newly supplied undeliverable email carries code
         ``InvalidEmail``. HTTP 404 means the code does not reach
         ``document_id``; a closed code returns 410.
         """

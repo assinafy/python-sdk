@@ -26,7 +26,8 @@ class WebhookVerifier:
 
     ``webhook-id``
         Message ID, identical on every attempt of the same event to the same
-        endpoint. Use it to deduplicate.
+        endpoint, manual retries included. Skip one you already processed and
+        answer it with a ``2xx``.
     ``webhook-timestamp``
         Unix timestamp (seconds) of the attempt.
     ``webhook-signature``
@@ -51,12 +52,19 @@ class WebhookVerifier:
           "event": "document_ready",
           "message": null,          # reserved; currently always null
           "payload": null,          # event-specific params (object|null)
-          "origin": {"ip": "192.0.2.1", "user-agent": "example-agent/1.0"},
+          "origin": {"ip": "192.0.2.1", "location": {"city": "Example City", "country": "BR"},
+                     "user-agent": "example-agent/1.0"},
           "created_at": 1705312200, # unix seconds
           "subject": {"id": "actor-id", "type": "User"},
           "object": {"id": "document-id", "type": "Document"},
           "account_id": "account-id"
         }
+
+    ``origin``, its ``ip`` and its ``user-agent`` can be null. ``location`` is
+    present when known, with any of ``city``, ``region``, ``region_code``,
+    ``postal_code``, ``country``, ``continent``, ``latitude``, ``longitude``,
+    ``timezone`` and ``metro_code``, all text. It is personal data of whoever
+    acted: store only what you need.
 
     Use :meth:`get_event_type`, :meth:`get_event_payload`,
     :meth:`get_event_subject`, and :meth:`get_event_object` to read these fields.

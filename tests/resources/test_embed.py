@@ -8,7 +8,7 @@ import pytest
 from assinafy import AssinafyClient, NetworkError, ValidationError
 
 
-@pytest.mark.parametrize("parent_origin", [None, "https://app.example.com"])
+@pytest.mark.parametrize("parent_origin", [None, "", "https://app.example.com"])
 def test_exchange_consumes_token_without_workspace_credentials(parent_origin: str | None) -> None:
     seen = []
     payload = {
@@ -57,3 +57,20 @@ def test_exchange_never_retries_or_exposes_token_on_ambiguous_failure() -> None:
     assert len(seen) == 1
     assert "synthetic-session-token" not in str(error.value)
     assert error.value.__suppress_context__
+
+
+def test_exchange_limits_parent_origin_length_before_spending_the_token() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"status": 200, "data": {}})
+
+    origin = "https://" + "a" * 247
+    with AssinafyClient() as client:
+        client._http._transport = httpx.MockTransport(handler)
+        with pytest.raises(ValidationError, match="255 characters"):
+            client.embed.exchange("t" * 64, origin + "a")
+        assert seen == []
+        client.embed.exchange("t" * 64, origin)
+    assert json.loads(seen[0].content) == {"parent_origin": origin}

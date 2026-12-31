@@ -218,7 +218,10 @@ class WebhookResource(BaseResource):
         ``{"data": [...], "meta": {...}}``. ``per-page`` is 20 by default and
         at most 50; a larger value answers 50. OAuth requires ``documents:read``.
         History is retained for seven days; ``will_retry`` reports whether
-        another attempt follows this entry. ``payload`` and ``response_body``
+        another attempt follows this entry. It can stay true on the last entry
+        when a later attempt could not be prepared. ``response_body`` is cut at
+        2,000 bytes and then ends in ``... (truncated)``. For an owner, ``error``
+        can quote the endpoint's response. ``payload`` and ``response_body``
         are null unless the caller is an owner of the workspace. ``kind`` is
         ``scheduled``, ``probe`` or ``manual``; ``endpoint_id`` is null once
         that endpoint is deleted. In a workspace with teams, a member who does
@@ -262,7 +265,9 @@ class WebhookResource(BaseResource):
         Sends the entry's event to the entry's endpoint once, immediately, even
         while the endpoint is held. ``dispatch_id`` is the hex-string ``id``
         from :meth:`list_dispatches`. Returns the newly created webhook entry
-        (same shape as a ``list_dispatches`` item). A successful delivery
+        (same shape as a ``list_dispatches`` item). The delivery repeats the
+        event's ``webhook-id``, so a receiver that already processed it and
+        deduplicates will skip it. A successful delivery
         lifts the endpoint's hold. The API answers ``400`` when the endpoint is
         inactive, when it no longer subscribes to the event type, or for a
         failed ``webhook_test`` entry (send another test with

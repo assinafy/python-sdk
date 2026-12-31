@@ -265,3 +265,19 @@ def test_create_and_update_omit_none_except_update_regex() -> None:
         resource.create({"type": "text", "name": "x", "nmae": None})
     with pytest.raises(ValidationError, match="Unknown field attributes"):
         resource.update("field-1", {"is_active": True, "nmae": None})
+
+
+@pytest.mark.parametrize("key", ["name", "regex"])
+def test_name_and_regex_are_limited_to_255_characters(key: str) -> None:
+    http = MockHttp()
+    resource = FieldResource(http, "acc")
+    base = {"type": "text", "name": "CPF"}
+
+    with pytest.raises(ValidationError, match=f"{key} must be 255 characters or fewer"):
+        resource.create({**base, key: "x" * 256})
+    with pytest.raises(ValidationError, match=f"{key} must be 255 characters or fewer"):
+        resource.update("field-1", {key: "x" * 256})
+    assert http.last_url == ""
+
+    resource.update("field-1", {key: "x" * 255})
+    assert http.last_kwargs["json"] == {key: "x" * 255}

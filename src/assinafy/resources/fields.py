@@ -65,6 +65,9 @@ class FieldResource(BaseResource):
             raise ValidationError("display must be menu, radio or None")
         if body.get("regex") is not None and not isinstance(body["regex"], str):
             raise ValidationError("regex must be a string or None")
+        for key in ("name", "regex"):
+            if len(body.get(key) or "") > 255:
+                raise ValidationError(f"{key} must be 255 characters or fewer")
         for key in ("is_required", "is_active"):
             if key in body and not isinstance(body[key], bool):
                 raise ValidationError(f"{key} must be boolean")
@@ -93,7 +96,11 @@ class FieldResource(BaseResource):
         has one definition of each, returned by :meth:`list` with
         ``include_standard``.
         ``regex`` is a delimited pattern such as ``"/^[0-9]+$/"``; the API
-        answers ``400`` to an undelimited one.
+        answers ``400`` to an undelimited one or one that does not compile,
+        whatever the field type. Only ``text``, ``personName`` and
+        ``companyName`` values are checked against it, and with a pattern a value
+        over 10,000 characters is not valid. ``name`` and ``regex`` take at most
+        255 characters each.
         ``is_read_only``/``is_visible`` are server-controlled response fields,
         not accepted create input.
 

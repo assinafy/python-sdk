@@ -418,11 +418,10 @@ class AccountResource(BaseResource):
 
         A blocked deletion answers ``400`` with a ``restrictions`` list beside
         ``message`` (read it from :attr:`ApiError.response_data`), one
-        ``{"code": ..., "message": ...}`` entry per blocker. ``code`` is
-        ``ActivePaidSubscription``, ``PendingDocuments`` (only together with
-        ``ActivePaidSubscription``) or ``SharedWorkspacePaidPlan``. ``force``
-        lifts the first two; ``SharedWorkspacePaidPlan`` belongs to user
-        deletion and is not lifted by it. An OAuth application token, a
+        ``{"code": ..., "message": ...}`` entry per blocker, which can also name
+        the affected workspaces in ``account_ids``. ``code`` is
+        ``ActivePaidSubscription`` or ``PendingDocuments`` (only together with
+        ``ActivePaidSubscription``); ``force`` lifts both. An OAuth application token, a
         deactivated membership or an insufficient role answers ``403``.
         """
         if not isinstance(force, bool):
@@ -550,6 +549,8 @@ class AccountResource(BaseResource):
         """``DELETE /accounts/{account_id}/logo`` — remove the logo.
 
         Request body: none. The API returns ``data: []``, mapped to ``None``.
+        HTTP 500 means the logo could not be deleted and is still there; try
+        again later.
         """
         acc_id = self._account_id(account_id)
         self._call_void(
